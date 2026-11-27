@@ -9,6 +9,8 @@ export function createClient() {
   client ??= createBrowserClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    // Live fights send ~15-20 messages a second.
+    { realtime: { params: { eventsPerSecond: 40 } } },
   );
   return client;
 }

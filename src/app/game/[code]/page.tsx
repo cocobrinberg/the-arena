@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import Lobby from "./lobby";
+import GameRoom from "./room";
 
 export default function GamePage() {
   return (
@@ -10,7 +10,7 @@ export default function GamePage() {
         </main>
       }
     >
-      <Lobby />
+      <GameRoom />
     </Suspense>
   );
 }

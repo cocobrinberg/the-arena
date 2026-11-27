@@ -1,19 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
-import type { RealtimeChannel } from "@supabase/supabase-js";
-import { createClient, ensureSignedIn } from "@/lib/supabase/client";
-import {
-  DISTRICTS,
-  TWISTS,
-  tributesPerDistrict,
-  type Game,
-  type GameEntry,
-  type GameMode,
-  type Twist,
-} from "@/lib/game";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { createClient } from "@/lib/supabase/client";
+import { beginReaping } from "@/lib/server/actions";
+import { DISTRICTS, TWISTS, tributesPerDistrict, type GameMode, type Twist } from "@/lib/game";
+import { Button, Panel, districtColor, useAction } from "@/components/ui";
+import type { ReadyRoom } from "./room";
 
 const NAME_KEY = "arena:displayName";
 
@@ -25,181 +19,61 @@ function savedName() {
   }
 }
 
-export default function Lobby() {
-  const params = useParams<{ code: string }>();
-  const code = params.code.toUpperCase();
+export default function Lobby({ room }: { room: ReadyRoom }) {
+  const { game, entries, userId } = room;
   const router = useRouter();
   const supabase = createClient();
-
-  const [status, setStatus] = useState<"loading" | "ready" | "missing" | "error">("loading");
-  const [error, setError] = useState<string | null>(null);
-  const [userId, setUserId] = useState<string | null>(null);
-  const [game, setGame] = useState<Game | null>(null);
-  const [entries, setEntries] = useState<GameEntry[]>([]);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(savedName);
   const [pickedDistrict, setPickedDistrict] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-
-  const refreshEntries = useCallback(
-    async (gameId: string) => {
-      const { data } = await supabase
-        .from("game_entries")
-        .select("*")
-        .eq("game_id", gameId)
-        .order("joined_at");
-      setEntries((data as GameEntry[]) ?? []);
-    },
-    [supabase],
-  );
-
-  // Load the game, then keep it live with realtime updates.
-  useEffect(() => {
-    let cancelled = false;
-    let channel: RealtimeChannel | null = null;
-
-    (async () => {
-      try {
-        const uid = await ensureSignedIn();
-        const { data: g, error } = await supabase
-          .from("games")
-          .select("*")
-          .eq("code", code)
-          .maybeSingle();
-        if (cancelled) return;
-        if (error) throw error;
-        if (!g) {
-          setStatus("missing");
-          return;
-        }
-
-        setUserId(uid);
-        setGame(g as Game);
-        setName(savedName());
-        await refreshEntries(g.id);
-        if (cancelled) return;
-        setStatus("ready");
-
-        channel = supabase
-          .channel(`lobby:${g.id}`)
-          .on(
-            "postgres_changes",
-            { event: "INSERT", schema: "public", table: "game_entries", filter: `game_id=eq.${g.id}` },
-            () => refreshEntries(g.id),
-          )
-          .on(
-            "postgres_changes",
-            { event: "UPDATE", schema: "public", table: "game_entries", filter: `game_id=eq.${g.id}` },
-            () => refreshEntries(g.id),
-          )
-          .on(
-            // Deletes can't be filtered server-side; the old row still carries game_id.
-            "postgres_changes",
-            { event: "DELETE", schema: "public", table: "game_entries" },
-            (payload) => {
-              if ((payload.old as Partial<GameEntry>).game_id === g.id) refreshEntries(g.id);
-            },
-          )
-          .on(
-            "postgres_changes",
-            { event: "UPDATE", schema: "public", table: "games", filter: `id=eq.${g.id}` },
-            (payload) => setGame(payload.new as Game),
-          )
-          .on(
-            "postgres_changes",
-            { event: "DELETE", schema: "public", table: "games" },
-            (payload) => {
-              if ((payload.old as Partial<Game>).id === g.id) setStatus("missing");
-            },
-          )
-          .subscribe();
-      } catch (e) {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : "Could not load the game");
-        setStatus("error");
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (channel) supabase.removeChannel(channel);
-    };
-  }, [code, supabase, refreshEntries]);
-
-  async function run(action: () => PromiseLike<{ error: { message: string } | null }>) {
-    setBusy(true);
-    setError(null);
-    const { error } = await action();
-    if (error) setError(error.message);
-    if (game) await refreshEntries(game.id);
-    setBusy(false);
-  }
-
-  if (status === "loading") {
-    return <Screen><p className="text-gray-400">Loading…</p></Screen>;
-  }
-  if (status === "missing") {
-    return (
-      <Screen>
-        <p className="text-xl">No game found with code <b className="text-amber-500">{code}</b>.</p>
-        <Link href="/" className="text-amber-500 underline">Back to the start</Link>
-      </Screen>
-    );
-  }
-  if (status === "error" || !game || !userId) {
-    return (
-      <Screen>
-        <p className="text-red-400">{error ?? "Something went wrong."}</p>
-        <Link href="/" className="text-amber-500 underline">Back to the start</Link>
-      </Screen>
-    );
-  }
+  const { busy, error, run, setError } = useAction();
 
   const isHost = game.host_id === userId;
   const me = entries.find((e) => e.user_id === userId);
   const perDistrict = tributesPerDistrict(game.mode, game.twist);
-  const inLobby = game.status === "lobby";
+  const total = perDistrict * DISTRICTS.length;
+
+  async function write(action: () => PromiseLike<{ error: { message: string } | null }>) {
+    return run(async () => {
+      const { error } = await action();
+      room.refresh();
+      return error ? { ok: false, error: error.message } : { ok: true };
+    });
+  }
 
   function join(e: React.FormEvent) {
     e.preventDefault();
     const displayName = name.trim();
     if (!displayName || !pickedDistrict) return;
+    if (entries.some((x) => x.display_name.toLowerCase() === displayName.toLowerCase())) {
+      setError("Someone already has that name. Pick another.");
+      return;
+    }
     try {
       localStorage.setItem(NAME_KEY, displayName);
     } catch {}
-    run(() =>
-      supabase
-        .from("game_entries")
-        .insert({ game_id: game!.id, display_name: displayName, district: pickedDistrict }),
+    void write(() =>
+      supabase.from("game_entries").insert({ game_id: game.id, display_name: displayName, district: pickedDistrict }),
     );
   }
 
   function switchDistrict(district: number) {
-    if (!me || me.district === district || !inLobby) return;
-    run(() =>
-      supabase
-        .from("game_entries")
-        .update({ district })
-        .eq("game_id", game!.id)
-        .eq("user_id", userId!),
+    if (!me || me.district === district) return;
+    void write(() =>
+      supabase.from("game_entries").update({ district }).eq("game_id", game.id).eq("user_id", userId),
     );
   }
 
   function leave() {
-    run(() =>
-      supabase.from("game_entries").delete().eq("game_id", game!.id).eq("user_id", userId!),
-    ).then(() => {
+    void write(() => supabase.from("game_entries").delete().eq("game_id", game.id).eq("user_id", userId)).then(() => {
       if (!isHost) router.push("/");
     });
   }
 
   function updateSettings(mode: GameMode, twist: Twist | null) {
     const t = mode === "quell" ? (twist ?? "double_trouble") : null;
-    run(() =>
-      supabase
-        .from("games")
-        .update({ mode, twist: t, per_district: tributesPerDistrict(mode, t) })
-        .eq("id", game!.id),
+    void write(() =>
+      supabase.from("games").update({ mode, twist: t, per_district: tributesPerDistrict(mode, t) }).eq("id", game.id),
     );
   }
 
@@ -211,10 +85,12 @@ export default function Lobby() {
     } catch {}
   }
 
+  const humans = entries.length;
+  const reapedHumans = DISTRICTS.reduce((s, d) => s + Math.min(perDistrict, entries.filter((e) => e.district === d).length), 0);
+
   return (
     <main className="min-h-screen bg-black text-white px-4 py-8">
-      <div className="max-w-5xl mx-auto flex flex-col gap-8">
-        {/* Header */}
+      <div className="max-w-5xl mx-auto flex flex-col gap-6">
         <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <Link href="/" className="text-sm text-gray-500 hover:text-gray-300">← THE ARENA</Link>
@@ -222,8 +98,7 @@ export default function Lobby() {
               {game.mode === "quell" ? "Quarter Quell" : "The Games"} Lobby
             </h1>
             <p className="text-gray-400">
-              {entries.length} {entries.length === 1 ? "name" : "names"} in the bowls ·{" "}
-              {perDistrict * DISTRICTS.length} tributes will be reaped
+              {humans} {humans === 1 ? "name" : "names"} in the bowls · {total} tributes will be reaped
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -231,65 +106,57 @@ export default function Lobby() {
               <div className="text-xs uppercase text-gray-500">Join code</div>
               <div className="text-4xl font-mono font-bold tracking-[0.3em] text-amber-400">{game.code}</div>
             </div>
-            <button
-              onClick={copyInvite}
-              className="px-3 py-2 text-sm border border-zinc-700 hover:border-amber-500 rounded"
-            >
+            <Button variant="ghost" onClick={copyInvite} className="text-sm px-3 py-2">
               {copied ? "Copied!" : "Copy link"}
-            </button>
+            </Button>
           </div>
         </header>
 
         {error && <p className="text-red-400 text-sm">{error}</p>}
 
-        {/* Join form */}
-        {!me && inLobby && (
-          <form onSubmit={join} className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 flex flex-col gap-4">
-            <h2 className="text-xl font-semibold">Enter your name in the bowl</h2>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={24}
-              placeholder="Your tribute's name"
-              className="px-4 py-3 bg-black border border-zinc-700 rounded focus:outline-none focus:border-amber-500"
-            />
-            <div>
-              <p className="text-sm text-gray-400 mb-2">Choose your district:</p>
-              <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-12 gap-2">
-                {DISTRICTS.map((d) => (
-                  <button
-                    type="button"
-                    key={d}
-                    onClick={() => setPickedDistrict(d)}
-                    className={`py-3 rounded font-bold border ${
-                      pickedDistrict === d
-                        ? "bg-amber-600 border-amber-500"
-                        : "bg-black border-zinc-700 hover:border-amber-500"
-                    }`}
-                  >
-                    {d}
-                  </button>
-                ))}
+        {!me && (
+          <Panel>
+            <form onSubmit={join} className="flex flex-col gap-4">
+              <h2 className="text-xl font-semibold">Enter your name in the bowl</h2>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={24}
+                placeholder="Your tribute's name"
+                className="px-4 py-3 bg-black border border-zinc-700 rounded-lg focus:outline-none focus:border-amber-500"
+              />
+              <div>
+                <p className="text-sm text-gray-400 mb-2">Choose your district:</p>
+                <div className="grid grid-cols-6 md:grid-cols-12 gap-2">
+                  {DISTRICTS.map((d) => (
+                    <button
+                      type="button"
+                      key={d}
+                      onClick={() => setPickedDistrict(d)}
+                      className="py-3 rounded-lg font-bold border-2 transition"
+                      style={{
+                        borderColor: pickedDistrict === d ? districtColor(d) : "#3f3f46",
+                        background: pickedDistrict === d ? `${districtColor(d)}33` : "black",
+                      }}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-            <button
-              type="submit"
-              disabled={busy || !name.trim() || !pickedDistrict}
-              className="self-start px-6 py-3 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 rounded font-semibold"
-            >
-              Enter the reaping
-            </button>
-          </form>
+              <Button type="submit" disabled={busy || !name.trim() || !pickedDistrict} className="self-start">
+                Enter the reaping
+              </Button>
+              {isHost && (
+                <p className="text-xs text-gray-500">
+                  As host you can also just watch: start the reaping without entering, and bots fill every spot.
+                </p>
+              )}
+            </form>
+          </Panel>
         )}
 
-        {!inLobby && (
-          <p className="bg-zinc-900 border border-amber-700 rounded-lg p-4 text-amber-300">
-            The reaping has begun. The lobby is closed.
-          </p>
-        )}
-
-        {/* Host settings */}
-        <section className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 flex flex-col gap-4">
+        <Panel className="flex flex-col gap-4">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <h2 className="text-xl font-semibold">Game settings</h2>
             {!isHost && <span className="text-xs text-gray-500">Only the host can change these</span>}
@@ -298,9 +165,9 @@ export default function Lobby() {
             {(["standard", "quell"] as const).map((m) => (
               <button
                 key={m}
-                disabled={!isHost || busy || !inLobby}
+                disabled={!isHost || busy}
                 onClick={() => updateSettings(m, game.twist)}
-                className={`px-4 py-2 rounded border font-semibold disabled:cursor-default ${
+                className={`px-4 py-2 rounded-lg border font-semibold disabled:cursor-default ${
                   game.mode === m ? "bg-amber-600 border-amber-500" : "border-zinc-700 enabled:hover:border-amber-500"
                 }`}
               >
@@ -313,9 +180,9 @@ export default function Lobby() {
               {TWISTS.map((t) => (
                 <button
                   key={t.id}
-                  disabled={!isHost || busy || !inLobby}
+                  disabled={!isHost || busy}
                   onClick={() => updateSettings("quell", t.id)}
-                  className={`text-left p-3 rounded border disabled:cursor-default ${
+                  className={`text-left p-3 rounded-lg border disabled:cursor-default ${
                     game.twist === t.id ? "bg-amber-900/40 border-amber-500" : "border-zinc-700 enabled:hover:border-amber-500"
                   }`}
                 >
@@ -325,13 +192,12 @@ export default function Lobby() {
               ))}
             </div>
           )}
-        </section>
+        </Panel>
 
-        {/* District bowls */}
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <h2 className="text-xl font-semibold">The district bowls</h2>
-            {me && inLobby && <span className="text-sm text-gray-500">Click a district to move your name</span>}
+            {me && <span className="text-sm text-gray-500">Click a district to move your name</span>}
           </div>
           {!me && !isHost ? (
             <p className="text-gray-500">Enter your name above to see who&apos;s in each bowl.</p>
@@ -344,13 +210,14 @@ export default function Lobby() {
                   <button
                     key={d}
                     onClick={() => switchDistrict(d)}
-                    disabled={!me || mine || busy || !inLobby}
-                    className={`text-left p-4 rounded-lg border min-h-28 disabled:cursor-default ${
-                      mine ? "border-amber-500 bg-amber-950/30" : "border-zinc-800 bg-zinc-950 enabled:hover:border-zinc-600"
-                    }`}
+                    disabled={!me || mine || busy}
+                    className="text-left p-4 rounded-xl border-2 min-h-28 disabled:cursor-default bg-zinc-950 enabled:hover:bg-zinc-900 transition"
+                    style={{ borderColor: mine ? districtColor(d) : "#27272a" }}
                   >
                     <div className="flex flex-wrap justify-between items-baseline gap-x-2">
-                      <span className="font-bold text-lg whitespace-nowrap">District {d}</span>
+                      <span className="font-bold text-lg whitespace-nowrap" style={{ color: districtColor(d) }}>
+                        District {d}
+                      </span>
                       <span className="text-xs text-gray-500">{perDistrict} reaped</span>
                     </div>
                     <ul className="mt-2 text-sm">
@@ -362,6 +229,9 @@ export default function Lobby() {
                           {n.user_id === userId && " (you)"}
                         </li>
                       ))}
+                      {names.length > perDistrict && (
+                        <li className="text-xs text-amber-600 mt-1">Only {perDistrict} will be drawn. The rest may volunteer!</li>
+                      )}
                     </ul>
                   </button>
                 );
@@ -370,25 +240,25 @@ export default function Lobby() {
           )}
         </section>
 
-        {/* Actions */}
-        <footer className="flex flex-wrap gap-3 items-center">
-          {isHost && (
-            <button
-              disabled
-              title="Coming in the next step"
-              className="px-6 py-3 bg-amber-600 disabled:opacity-40 rounded font-semibold"
-            >
-              Begin the Reaping (next step)
-            </button>
+        <HowToPlay />
+
+        <footer className="flex flex-wrap gap-3 items-center sticky bottom-0 bg-black/90 py-3 border-t border-zinc-900">
+          {isHost ? (
+            <>
+              <Button disabled={busy} onClick={() => run(() => beginReaping(game.id))}>
+                Begin the Reaping
+              </Button>
+              <span className="text-sm text-gray-500">
+                {reapedHumans} player{reapedHumans === 1 ? "" : "s"} + {total - reapedHumans} bots
+              </span>
+            </>
+          ) : (
+            <span className="text-gray-400 text-sm">Waiting for the host to begin the reaping…</span>
           )}
-          {me && inLobby && (
-            <button
-              onClick={leave}
-              disabled={busy}
-              className="px-4 py-3 border border-zinc-700 hover:border-red-500 rounded text-sm"
-            >
+          {me && (
+            <Button variant="danger" onClick={leave} disabled={busy} className="text-sm ml-auto">
               Take my name out
-            </button>
+            </Button>
           )}
         </footer>
       </div>
@@ -396,10 +266,17 @@ export default function Lobby() {
   );
 }
 
-function Screen({ children }: { children: React.ReactNode }) {
+function HowToPlay() {
   return (
-    <main className="min-h-screen bg-black text-white flex flex-col items-center justify-center gap-4 px-4 text-center">
-      {children}
-    </main>
+    <details className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 group">
+      <summary className="cursor-pointer font-semibold text-amber-500">How to play</summary>
+      <ol className="mt-3 space-y-2 text-sm text-gray-300 list-decimal list-inside">
+        <li><b>The Reaping:</b> names are drawn from each district&apos;s bowl. Not drawn? You can volunteer to take someone&apos;s place.</li>
+        <li><b>Training:</b> spread 9 points across Strength, Speed and Survival, and pick your weapon skill. Try a practice fight.</li>
+        <li><b>The Arena:</b> every round you get a story scene and choose what to do. Choices can find you food, weapons, allies, or enemies.</li>
+        <li><b>Fights:</b> run into another tribute and a real-time fight begins. Hit, block, dodge, or hold against the edge to escape.</li>
+        <li><b>Survive:</b> watch your health and hunger. The arena gets deadlier every day. Last tribute standing wins.</li>
+      </ol>
+    </details>
   );
 }

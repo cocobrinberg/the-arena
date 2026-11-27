@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { createClient, ensureSignedIn } from "@/lib/supabase/client";
@@ -77,6 +78,10 @@ export default function Home() {
           </button>
         </form>
       )}
+
+      <Link href="/practice" className="text-sm text-gray-500 hover:text-amber-400 underline underline-offset-4">
+        Practice fighting first
+      </Link>
 
       {error && <p className="text-red-400 text-sm max-w-sm text-center">{error}</p>}
     </main>
