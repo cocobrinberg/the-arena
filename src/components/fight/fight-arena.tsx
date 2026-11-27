@@ -15,6 +15,7 @@ import { InputSource, KEYMAP, PRESS_KEYS, packHeld, unpackHeld } from "./input";
 import { ITEMS, type WeaponId } from "@/lib/game";
 import { ActionPad, InventoryBar, Joystick, LandscapeGate, useIsTouch } from "@/components/controls/touch-controls";
 import { createFightScene, VIEW_H, VIEW_W, type Backdrop, type FightController } from "./scene";
+import { Fight3D } from "./fight-3d";
 
 type Props = {
   mode: "practice" | "bot" | "pvp";
@@ -37,6 +38,7 @@ export default function FightArena(props: Props) {
   const { mode, fightId, me, a, b, seed, backdrop, onResult, onClose } = props;
   const authority = mode !== "pvp" || me === 0;
   const holder = useRef<HTMLDivElement>(null);
+  const canvas3d = useRef<HTMLCanvasElement>(null);
   const ctlRef = useRef<FightController | null>(null);
   const [stage, setStage] = useState<Stage>(mode === "pvp" ? "waiting" : "loading");
   const [result, setResult] = useState<FightResult | null>(null);
@@ -169,6 +171,31 @@ export default function FightArena(props: Props) {
       }
     }
 
+    // ---- 3D arena and fighters underneath Phaser
+    let three: Fight3D | null = null;
+    let raf = 0;
+    let ro: ResizeObserver | null = null;
+    if (canvas3d.current) {
+      const cv = canvas3d.current;
+      three = new Fight3D(cv, backdrop, [a.color, b.color]);
+      const fit = () => {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const r = cv.getBoundingClientRect();
+        three!.resize(Math.round(r.width * dpr), Math.round(r.height * dpr));
+      };
+      fit();
+      ro = new ResizeObserver(fit);
+      ro.observe(cv);
+      let last = performance.now();
+      const loop = (now: number) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        three!.render(ctl.view, dt);
+        raf = requestAnimationFrame(loop);
+      };
+      raf = requestAnimationFrame(loop);
+    }
+
     // ---- start Phaser
     (async () => {
       const Phaser = await import("phaser");
@@ -179,7 +206,7 @@ export default function FightArena(props: Props) {
         parent: holder.current,
         width: VIEW_W,
         height: VIEW_H,
-        backgroundColor: "#000000",
+        transparent: true,
         scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
         scene: [Scene],
         audio: { noAudio: true },
@@ -223,6 +250,9 @@ export default function FightArena(props: Props) {
       if (ghostTimer) clearTimeout(ghostTimer);
       if (channel) void supabase.removeChannel(channel);
       game?.destroy(true);
+      cancelAnimationFrame(raf);
+      ro?.disconnect();
+      three?.dispose();
       ctlRef.current = null;
     };
     // The fight is set up once per mount.
@@ -272,6 +302,7 @@ export default function FightArena(props: Props) {
         // Fit the screen in both directions (phones held sideways included).
         style={{ width: `min(100%, calc((100dvh - ${touch ? "3rem" : "9rem"}) * 16 / 9))` }}
       >
+        <canvas ref={canvas3d} className="absolute inset-0 w-full h-full" />
         <div ref={holder} className="absolute inset-0" />
 
         {stage === "waiting" && (

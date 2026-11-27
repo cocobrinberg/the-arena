@@ -23,6 +23,7 @@ import {
 import {
   ActionPad, InventoryBar, Joystick, LandscapeGate, SPRINT_AFTER_MS, useIsTouch,
 } from "@/components/controls/touch-controls";
+import { Explore3D } from "./explore-3d";
 
 type Props = { game: Game; me: Tribute; tributes: Tribute[] };
 
@@ -82,6 +83,7 @@ function buildScenery(gameId: string) {
 export default function ExploreMap({ game, me, tributes }: Props) {
   const touch = useIsTouch();
   const canvas = useRef<HTMLCanvasElement>(null);
+  const canvas3d = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   // Rebuild only when the round changes, not on every live update.
   const worldKey = JSON.stringify([game.id, game.day, game.phase, game.twist, game.arena_event, game.closed_zones, me.id, me.district, me.location]);
@@ -96,7 +98,7 @@ export default function ExploreMap({ game, me, tributes }: Props) {
   const report = useRef<ExploreReport>(emptyReport(world.start));
   // ---- live state for the game loop
   const player = useRef({
-    x: world.start.x, y: world.start.y, fx: 1, fy: 0, z: 0, jumpT: 0, stamina: 100,
+    x: world.start.x, y: world.start.y, fx: 1, fy: 0, z: 0, spd: 0, jumpT: 0, stamina: 100,
     swingT: 0, swingReach: 46, hp: me.health, hunger: me.hunger, hurtAcc: 0, burnAcc: 0, dead: false,
   });
   const input = useRef({ mx: 0, my: 0, sprint: false, keys: new Set<string>(), keyHeldSince: null as number | null });
@@ -400,7 +402,10 @@ export default function ExploreMap({ game, me, tributes }: Props) {
   // ---- the game loop
   useEffect(() => {
     const cv = canvas.current;
-    if (!cv) return;
+    const cv3 = canvas3d.current;
+    if (!cv || !cv3) return;
+    const three = new Explore3D(cv3, world, scenery, DISTRICT_COLORS[(me.district - 1) % DISTRICT_COLORS.length], others.map((o) => o.t));
+    let lastDt = 0.016;
     const ctx = cv.getContext("2d")!;
     let raf = 0;
     let last = performance.now();
@@ -412,6 +417,7 @@ export default function ExploreMap({ game, me, tributes }: Props) {
       const r = cv.getBoundingClientRect();
       cv.width = Math.round(r.width * dpr);
       cv.height = Math.round(r.height * dpr);
+      three.resize(Math.round(r.width * dpr), Math.round(r.height * dpr));
     };
     resize();
     const ro = new ResizeObserver(resize);
@@ -438,6 +444,7 @@ export default function ExploreMap({ game, me, tributes }: Props) {
     const tick = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
+      lastDt = dt;
       const p = player.current;
       const inp = input.current;
       const r = report.current;
@@ -466,10 +473,12 @@ export default function ExploreMap({ game, me, tributes }: Props) {
         if (inRiver(p.x, p.y) && p.z <= 0) speed *= 0.5;
         if (canSprint) p.stamina = Math.max(0, p.stamina - 22 * dt);
         const n = collide(p.x + p.fx * speed * dt * mag, p.y + p.fy * speed * dt * mag);
+        p.spd = mag * (canSprint ? 1 : 0.5);
         p.x = n.x;
         p.y = n.y;
         if (!canSprint) p.stamina = Math.min(100, p.stamina + 10 * dt);
       } else {
+        p.spd = 0;
         p.stamina = Math.min(100, p.stamina + 18 * dt);
       }
 
@@ -681,348 +690,50 @@ export default function ExploreMap({ game, me, tributes }: Props) {
       const H = el.height;
       const p = player.current;
       const scale = Math.max(0.55, Math.min(1.5, Math.min(W, H) / 620));
-      const camX = p.x - W / 2 / scale;
-      const camY = p.y - H / 2 / scale;
-      const vw = W / scale;
-      const vh = H / scale;
-      const vis = (x: number, y: number, pad = 80) => x > camX - pad && x < camX + vw + pad && y > camY - pad && y < camY + vh + pad;
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.fillStyle = "#0b0f0c";
-      c.fillRect(0, 0, W, H);
-      c.setTransform(scale, 0, 0, scale, -camX * scale, -camY * scale);
-
-      // ground: one wedge per zone
       const sector = (Math.PI * 2) / OUTER_ZONES.length;
-      OUTER_ZONES.forEach((z, i) => {
-        c.beginPath();
-        c.moveTo(CENTER, CENTER);
-        c.arc(CENTER, CENTER, ARENA_R, i * sector, (i + 1) * sector);
-        c.closePath();
-        c.fillStyle = ZONE_GROUND[z];
-        c.fill();
-      });
-      c.beginPath();
-      c.arc(CENTER, CENTER, HORN_R, 0, Math.PI * 2);
-      c.fillStyle = ZONE_GROUND.cornucopia;
-      c.fill();
-      // ring of podiums
-      c.strokeStyle = "rgba(255,255,255,0.12)";
-      c.lineWidth = 6;
-      c.beginPath();
-      c.arc(CENTER, CENTER, HORN_R + 40, 0, Math.PI * 2);
-      c.stroke();
-      for (let d = 0; d < 12; d++) {
-        const a = (d / 12) * Math.PI * 2 + 0.15;
-        c.fillStyle = "#9ca3af";
-        c.beginPath();
-        c.arc(CENTER + Math.cos(a) * (HORN_R + 40), CENTER + Math.sin(a) * (HORN_R + 40), 11, 0, Math.PI * 2);
-        c.fill();
-      }
-      // closed zones
-      for (const z of world.closed) {
-        const i = OUTER_ZONES.indexOf(z);
-        if (i < 0) continue;
-        c.beginPath();
-        c.moveTo(CENTER, CENTER);
-        c.arc(CENTER, CENTER, ARENA_R, i * sector, (i + 1) * sector);
-        c.closePath();
-        c.fillStyle = `rgba(220,38,38,${0.25 + Math.sin(now / 300) * 0.08})`;
-        c.fill();
-      }
-
-      // river
-      c.lineCap = "round";
-      c.lineJoin = "round";
-      c.strokeStyle = "#1e5a8a";
-      c.lineWidth = 92;
-      c.beginPath();
-      scenery.river.forEach((pt, i) => (i ? c.lineTo(pt.x, pt.y) : c.moveTo(pt.x, pt.y)));
-      c.stroke();
-      c.strokeStyle = "#2b78b5";
-      c.lineWidth = 64;
-      c.stroke();
-      c.strokeStyle = "rgba(255,255,255,0.18)";
-      c.lineWidth = 2;
-      c.setLineDash([14, 22]);
-      c.lineDashOffset = -now / 40;
-      c.stroke();
-      c.setLineDash([]);
-
-      // decor
-      for (const d of scenery.decor) {
-        if (!vis(d.x, d.y)) continue;
-        c.fillStyle = d.c;
-        if (d.kind === "puddle") {
-          c.beginPath();
-          c.ellipse(d.x, d.y, d.s, d.s * 0.6, 0, 0, Math.PI * 2);
-          c.fill();
-        } else if (d.kind === "reed" || d.kind === "grass") {
-          c.fillRect(d.x, d.y - d.s, 2, d.s);
-          c.fillRect(d.x + 3, d.y - d.s * 0.8, 2, d.s * 0.8);
-        } else {
-          c.beginPath();
-          c.arc(d.x, d.y, d.s, 0, Math.PI * 2);
-          c.fill();
-        }
-      }
-
-      // the horn
-      c.save();
-      c.translate(CENTER, CENTER);
-      c.rotate(-0.5);
-      const grad = c.createLinearGradient(-90, -40, 90, 40);
-      grad.addColorStop(0, "#fde68a");
-      grad.addColorStop(0.5, "#d4a017");
-      grad.addColorStop(1, "#7c5a0a");
-      c.fillStyle = grad;
-      c.beginPath();
-      c.moveTo(-110, -55);
-      c.quadraticCurveTo(40, -70, 110, -6);
-      c.quadraticCurveTo(40, 30, -110, 55);
-      c.closePath();
-      c.fill();
-      c.fillStyle = "#1c1917";
-      c.beginPath();
-      c.ellipse(-110, 0, 18, 55, 0, 0, Math.PI * 2);
-      c.fill();
-      c.restore();
-
-      // snares
-      for (const s of snares.current) {
-        c.strokeStyle = "#d6d3d1";
-        c.lineWidth = 2;
-        c.beginPath();
-        c.arc(s.x, s.y, 10, 0, Math.PI * 2);
-        c.stroke();
-      }
-
-      // hazards
-      for (const h of world.hazards) {
-        if (!vis(h.x, h.y, h.r + 40)) continue;
-        if (h.kind === "fire") {
-          const g = c.createRadialGradient(h.x, h.y, 4, h.x, h.y, h.r * 1.5);
-          g.addColorStop(0, "rgba(255,240,180,0.95)");
-          g.addColorStop(0.35, "rgba(251,146,60,0.85)");
-          g.addColorStop(0.7, "rgba(220,38,38,0.45)");
-          g.addColorStop(1, "rgba(220,38,38,0)");
-          c.fillStyle = g;
-          c.beginPath();
-          c.arc(h.x, h.y, h.r * 1.5, 0, Math.PI * 2);
-          c.fill();
-          for (let f = 0; f < 6; f++) {
-            const a = (f / 6) * Math.PI * 2 + now / 900;
-            const fl = Math.sin(now / 90 + f * 1.7) * 6;
-            c.fillStyle = f % 2 ? "rgba(253,224,71,0.9)" : "rgba(249,115,22,0.9)";
-            c.beginPath();
-            const fx = h.x + Math.cos(a) * h.r * 0.45;
-            const fy = h.y + Math.sin(a) * h.r * 0.45;
-            c.moveTo(fx - 8, fy + 6);
-            c.quadraticCurveTo(fx, fy - 26 - fl, fx + 8, fy + 6);
-            c.fill();
-          }
-        } else {
-          const wob = Math.sin(now / 700 + h.x) * 8;
-          c.fillStyle = "rgba(163,230,53,0.22)";
-          c.beginPath();
-          c.arc(h.x + wob, h.y, h.r, 0, Math.PI * 2);
-          c.fill();
-          c.fillStyle = "rgba(190,242,100,0.15)";
-          c.beginPath();
-          c.arc(h.x - wob, h.y + 10, h.r * 0.7, 0, Math.PI * 2);
-          c.fill();
-        }
-      }
-      for (const e of embers.current) {
-        c.fillStyle = `rgba(253,186,116,${e.life})`;
-        c.fillRect(e.x, e.y, 3, 3);
-      }
-
-      // loot
-      const picked = new Set(report.current.picked);
-      c.textAlign = "center";
-      c.textBaseline = "middle";
-      for (const s of world.spawns) {
-        if (picked.has(s.id) || !vis(s.x, s.y)) continue;
-        const bob = Math.sin(now / 300 + s.x) * 3;
-        if (s.crate && (crates.current.get(s.id) ?? 0) < 3) {
-          const hits = crates.current.get(s.id) ?? 0;
-          c.fillStyle = "#7c4a1e";
-          c.fillRect(s.x - 18, s.y - 18, 36, 36);
-          c.strokeStyle = "#3f2410";
-          c.lineWidth = 3;
-          c.strokeRect(s.x - 18, s.y - 18, 36, 36);
-          c.beginPath();
-          c.moveTo(s.x - 18, s.y - 18);
-          c.lineTo(s.x + 18, s.y + 18);
-          c.moveTo(s.x + 18, s.y - 18);
-          c.lineTo(s.x - 18, s.y + 18);
-          c.stroke();
-          if (hits) {
-            c.strokeStyle = "#fde68a";
-            c.lineWidth = 2;
-            c.beginPath();
-            c.moveTo(s.x - 6, s.y - 18);
-            c.lineTo(s.x + 2, s.y - 2);
-            if (hits > 1) c.lineTo(s.x - 4, s.y + 12);
-            c.stroke();
-          }
-          continue;
-        }
-        c.fillStyle = "rgba(253,230,138,0.25)";
-        c.beginPath();
-        c.arc(s.x, s.y + bob, 20, 0, Math.PI * 2);
-        c.fill();
-        c.font = "26px serif";
-        c.fillText(s.kind === "berries" ? "🫐" : ITEMS[s.kind].emoji, s.x, s.y + bob);
-      }
-      for (const d of drops.current) {
-        const arc = d.landed ? 0 : Math.sin(d.t * Math.PI) * 50;
-        c.font = "24px serif";
-        c.fillText(ITEMS[d.item].emoji, d.x, d.y - arc);
-      }
-      for (const s of shots.current) {
-        c.strokeStyle = "#f5e6c8";
-        c.lineWidth = 3;
-        c.beginPath();
-        c.moveTo(s.x, s.y);
-        c.lineTo(s.x - s.vx * 0.04, s.y - s.vy * 0.04);
-        c.stroke();
-      }
-
-      // obstacles (drawn above loot)
-      for (const o of scenery.obstacles) {
-        if (!vis(o.x, o.y, o.r + 20)) continue;
-        if (o.kind === "tree") {
-          c.fillStyle = "rgba(0,0,0,0.3)";
-          c.beginPath();
-          c.arc(o.x + 6, o.y + 8, o.r, 0, Math.PI * 2);
-          c.fill();
-          c.fillStyle = "#14532d";
-          c.beginPath();
-          c.arc(o.x, o.y, o.r, 0, Math.PI * 2);
-          c.fill();
-          c.fillStyle = "#166534";
-          c.beginPath();
-          c.arc(o.x - o.r * 0.25, o.y - o.r * 0.25, o.r * 0.6, 0, Math.PI * 2);
-          c.fill();
-        } else if (o.kind === "rock") {
-          c.fillStyle = "#57534e";
-          c.beginPath();
-          c.arc(o.x, o.y, o.r, 0, Math.PI * 2);
-          c.fill();
-          c.fillStyle = "#78716c";
-          c.beginPath();
-          c.arc(o.x - o.r * 0.3, o.y - o.r * 0.3, o.r * 0.5, 0, Math.PI * 2);
-          c.fill();
-        } else {
-          c.strokeStyle = "#3f3a2e";
-          c.lineWidth = 4;
-          c.beginPath();
-          c.moveTo(o.x, o.y + o.r);
-          c.lineTo(o.x, o.y - o.r * 1.6);
-          c.moveTo(o.x, o.y - o.r * 0.5);
-          c.lineTo(o.x + o.r, o.y - o.r * 1.3);
-          c.stroke();
-        }
-      }
-
-      // other tributes
       const target = report.current.target;
+      const held = invRef.current[selRef.current] ?? null;
+      const others3d = [];
       for (const o of others) {
         const pos = othersPos.current.get(o.t.id);
-        if (!pos || !vis(pos.x, pos.y)) continue;
-        const ally = me.ally_id === o.t.id;
-        const col = DISTRICT_COLORS[(o.t.district - 1) % DISTRICT_COLORS.length];
-        c.fillStyle = "rgba(0,0,0,0.35)";
-        c.beginPath();
-        c.ellipse(pos.x, pos.y + 14, 14, 6, 0, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = col;
-        c.beginPath();
-        c.arc(pos.x, pos.y, 14, 0, Math.PI * 2);
-        c.fill();
-        c.strokeStyle = ally ? "#34d399" : target === o.t.id ? "#ef4444" : "rgba(0,0,0,0.6)";
-        c.lineWidth = ally || target === o.t.id ? 4 : 2;
-        c.stroke();
-        c.font = "bold 12px system-ui, sans-serif";
-        c.fillStyle = ally ? "#6ee7b7" : "#ffffff";
-        c.fillText(`${o.t.name}${ally ? " 🤝" : ""}`, pos.x, pos.y - 26);
-        if (target === o.t.id) {
-          c.strokeStyle = "#ef4444";
-          c.lineWidth = 2;
-          c.beginPath();
-          c.arc(pos.x, pos.y, 22 + Math.sin(now / 150) * 3, 0, Math.PI * 2);
-          c.stroke();
-        }
+        if (pos) others3d.push({ id: o.t.id, x: pos.x, y: pos.y, ally: me.ally_id === o.t.id, target: target === o.t.id });
       }
+      three.render({
+        now, dt: lastDt,
+        player: { x: p.x, y: p.y, z: p.z, fx: p.fx, fy: p.fy, speed: p.spd, dead: p.dead, swingT: p.swingT, cloak: report.current.cloak, held, burning },
+        others: others3d,
+        picked: new Set(report.current.picked),
+        crates: crates.current,
+        drops: drops.current.map((d) => ({ key: d.key, item: d.item, x: d.x, y: d.y, arc: d.landed ? 0 : Math.sin(d.t * Math.PI) * 50 })),
+        shots: shots.current,
+        snares: snares.current,
+        embers: embers.current,
+        closedPulse: Math.sin(now / 300),
+      });
 
-      // you
-      const col = DISTRICT_COLORS[(me.district - 1) % DISTRICT_COLORS.length];
-      c.fillStyle = "rgba(0,0,0,0.4)";
-      c.beginPath();
-      c.ellipse(p.x, p.y + 15, 15 - p.z * 0.2, 6, 0, 0, Math.PI * 2);
-      c.fill();
-      const py = p.y - p.z;
-      if (report.current.cloak) c.globalAlpha = 0.6;
-      c.fillStyle = p.dead ? "#52525b" : col;
-      c.beginPath();
-      c.arc(p.x, py, 16 + p.z * 0.12, 0, Math.PI * 2);
-      c.fill();
-      c.strokeStyle = burning ? "#f97316" : "#ffffff";
-      c.lineWidth = 3;
-      c.stroke();
-      c.globalAlpha = 1;
-      // facing + held item
-      const held = invRef.current[selRef.current];
-      const hx = p.x + p.fx * 22;
-      const hy = py + p.fy * 22;
-      c.font = "18px serif";
-      c.fillText(held ? ITEMS[held].emoji : "✊", hx, hy);
-      if (p.swingT > 0) {
-        const a = Math.atan2(p.fy, p.fx);
-        const prog = 1 - p.swingT / 0.25;
-        c.strokeStyle = `rgba(255,255,255,${0.8 - prog * 0.6})`;
-        c.lineWidth = 5;
-        c.beginPath();
-        c.arc(p.x, py, p.swingReach * 0.8, a - 0.9 + prog * 0.6, a + 0.3 + prog * 0.6);
-        c.stroke();
-      }
-      c.font = "bold 12px system-ui, sans-serif";
-      c.fillStyle = "#fde68a";
-      c.fillText("YOU", p.x, py - 28);
-
-      // force field at the edge
-      c.strokeStyle = `rgba(147,197,253,${0.4 + Math.sin(now / 400) * 0.15})`;
-      c.lineWidth = 10;
-      c.beginPath();
-      c.arc(CENTER, CENTER, ARENA_R, 0, Math.PI * 2);
-      c.stroke();
-
-      // screen space from here
+      // screen-space overlay on top of the 3D view
       c.setTransform(1, 0, 0, 1, 0, 0);
-
-      // night: darkness with a circle of light around you, fires glow through
-      if (world.night) {
-        const sx = W / 2;
-        const sy = H / 2 - p.z * scale;
-        const g = c.createRadialGradient(sx, sy, 60 * scale, sx, sy, 300 * scale);
-        g.addColorStop(0, "rgba(5,8,25,0)");
-        g.addColorStop(1, "rgba(5,8,25,0.86)");
-        c.fillStyle = g;
-        c.fillRect(0, 0, W, H);
-        c.globalCompositeOperation = "lighter";
-        for (const h of world.hazards) {
-          if (h.kind !== "fire" || !vis(h.x, h.y, 300)) continue;
-          const fx = (h.x - camX) * scale;
-          const fy = (h.y - camY) * scale;
-          const fg = c.createRadialGradient(fx, fy, 0, fx, fy, h.r * 3 * scale);
-          fg.addColorStop(0, "rgba(251,146,60,0.35)");
-          fg.addColorStop(1, "rgba(251,146,60,0)");
-          c.fillStyle = fg;
-          c.fillRect(fx - h.r * 3 * scale, fy - h.r * 3 * scale, h.r * 6 * scale, h.r * 6 * scale);
-        }
-        c.globalCompositeOperation = "source-over";
+      c.clearRect(0, 0, W, H);
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      const tag = (x: number, y: number, text: string, color: string) => {
+        const s = three.project(x, y, 62, W, H);
+        if (!s.on) return;
+        c.font = `bold ${Math.round(12 * scale * 1.2)}px system-ui, sans-serif`;
+        const w = c.measureText(text).width + 12 * scale;
+        c.fillStyle = "rgba(0,0,0,0.55)";
+        c.beginPath();
+        c.roundRect(s.x - w / 2, s.y - 10 * scale, w, 20 * scale, 6 * scale);
+        c.fill();
+        c.fillStyle = color;
+        c.fillText(text, s.x, s.y + 1);
+      };
+      for (const o of others3d) {
+        if (dist(o.x, o.y, p.x, p.y) > 900) continue;
+        const t = others.find((x) => x.t.id === o.id)!.t;
+        tag(o.x, o.y, `${t.name}${o.ally ? " 🤝" : ""}`, o.ally ? "#6ee7b7" : o.target ? "#fca5a5" : "#ffffff");
       }
+      tag(p.x, p.y, "YOU", "#fde68a");
       if (burning) {
         c.fillStyle = `rgba(249,115,22,${0.12 + Math.sin(now / 80) * 0.05})`;
         c.fillRect(0, 0, W, H);
@@ -1087,6 +798,7 @@ export default function ExploreMap({ game, me, tributes }: Props) {
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      three.dispose();
     };
     // The loop reads everything else through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1127,6 +839,7 @@ export default function ExploreMap({ game, me, tributes }: Props) {
           : "relative w-full h-[min(72vh,640px)] rounded-2xl overflow-hidden border border-zinc-800 bg-black select-none"
       }
     >
+      <canvas ref={canvas3d} className="absolute inset-0 w-full h-full" />
       <canvas ref={canvas} className="absolute inset-0 w-full h-full" />
       <LandscapeGate active={touch && full} />
 
