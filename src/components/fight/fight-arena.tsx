@@ -8,10 +8,12 @@ import { createRng } from "@/lib/engine/rng";
 import { createFightAI } from "@/lib/fight/ai";
 import { aiLevel } from "@/lib/fight/headless";
 import {
-  applySnapshot, createFight, snapshot, WEAPONS,
-  type FighterSetup, type FightInput, type FightResult, type SimEvent, type Snapshot,
+  applySnapshot, carriedWeapons, createFight, snapshot, WEAPONS,
+  type ButtonKey, type FighterSetup, type FightResult, type SimEvent, type Snapshot,
 } from "@/lib/fight/sim";
 import { InputSource, KEYMAP, PRESS_KEYS, packHeld, unpackHeld } from "./input";
+import { ITEMS, type WeaponId } from "@/lib/game";
+import { ActionPad, InventoryBar, Joystick, LandscapeGate, useIsTouch } from "@/components/controls/touch-controls";
 import { createFightScene, VIEW_H, VIEW_W, type Backdrop, type FightController } from "./scene";
 
 type Props = {
@@ -39,10 +41,9 @@ export default function FightArena(props: Props) {
   const [stage, setStage] = useState<Stage>(mode === "pvp" ? "waiting" : "loading");
   const [result, setResult] = useState<FightResult | null>(null);
   const [ghostReady, setGhostReady] = useState(false);
-  // Any touchscreen gets on-screen buttons (phones, tablets, touch laptops).
-  const [touch] = useState(
-    () => typeof window !== "undefined" && (window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0),
-  );
+  const touch = useIsTouch();
+  const [weapon, setWeapon] = useState<WeaponId>((me === 0 ? a : b).weapon);
+  const pickSlotRef = useRef<(i: number) => void>(() => {});
   const startGhostRef = useRef<() => void>(() => {});
   const sceneRef = useRef<RemoteScene | null>(null);
   const resultSent = useRef(false);
@@ -103,7 +104,7 @@ export default function FightArena(props: Props) {
       channel = supabase.channel(`fight:${fightId}`, {
         config: { broadcast: { self: false }, presence: { key: String(me) } },
       });
-      const lastCounters: Record<string, number> = { jump: 0, light: 0, heavy: 0, dodge: 0 };
+      const lastCounters: Record<string, number> = { jump: 0, light: 0, heavy: 0, dodge: 0, throw: 0 };
       channel
         .on("broadcast", { event: "snap" }, ({ payload }) => {
           if (authority) return;
@@ -181,6 +182,13 @@ export default function FightArena(props: Props) {
 
     // ---- keyboard
     const onKey = (down: boolean) => (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      // 1-6 pick a weapon from the inventory bar.
+      const digit = /^Digit([1-6])$/.exec(e.code);
+      if (digit && down) {
+        pickSlotRef.current(Number(digit[1]) - 1);
+        return;
+      }
       const key = KEYMAP[e.code];
       if (!key) return;
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
@@ -210,8 +218,20 @@ export default function FightArena(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const setKey = (key: keyof FightInput, down: boolean) => ctlRef.current?.local.set(key, down);
+  const setKey = (key: ButtonKey, down: boolean) => ctlRef.current?.local.set(key, down);
   const meSetup = me === 0 ? a : b;
+  // The weapons you carry, plus bare hands, as inventory slots.
+  const carried: WeaponId[] = [...carriedWeapons(meSetup), "fists"];
+  const pickSlot = (i: number) => {
+    const w = carried[i];
+    if (!w) return;
+    setWeapon(w);
+    ctlRef.current?.local.setSlot(i);
+  };
+  useEffect(() => {
+    pickSlotRef.current = pickSlot;
+  });
+  const stick = useRef({ jumpArmed: true, blockTimer: null as ReturnType<typeof setTimeout> | null });
   const them = me === 0 ? b : a;
 
   let verdict = "";
@@ -239,7 +259,7 @@ export default function FightArena(props: Props) {
       <div
         className="relative max-w-5xl aspect-video bg-zinc-900 rounded-lg overflow-hidden border border-zinc-800"
         // Fit the screen in both directions (phones held sideways included).
-        style={{ width: `min(100%, calc((100dvh - ${touch ? "13rem" : "6rem"}) * 16 / 9))` }}
+        style={{ width: `min(100%, calc((100dvh - ${touch ? "3rem" : "9rem"}) * 16 / 9))` }}
       >
         <div ref={holder} className="absolute inset-0" />
 
@@ -272,27 +292,72 @@ export default function FightArena(props: Props) {
         )}
       </div>
 
-      {/* Touch controls: below the fight when upright, floating over it when sideways. */}
-      {touch && (
-        <div className="w-full max-w-5xl flex justify-between items-end gap-3 select-none touch-none px-1 landscape:fixed landscape:inset-x-4 landscape:bottom-4 landscape:w-auto landscape:max-w-none landscape:z-[55] landscape:pointer-events-none">
-          <div className="grid grid-cols-2 gap-2 landscape:pointer-events-auto landscape:opacity-80">
-            <PadButton label="⤒" className="col-span-2 justify-self-center" onPress={(d) => setKey("jump", d)} />
-            <PadButton label="◀" onPress={(d) => setKey("left", d)} />
-            <PadButton label="▶" onPress={(d) => setKey("right", d)} />
-          </div>
-          <div className="grid grid-cols-2 gap-2 landscape:pointer-events-auto landscape:opacity-80">
-            <PadButton label="Dodge" small onPress={(d) => setKey("dodge", d)} />
-            <PadButton label="Block" small onPress={(d) => setKey("block", d)} />
-            <PadButton label="Hit" accent onPress={(d) => setKey("light", d)} />
-            <PadButton label="Heavy" accent small onPress={(d) => setKey("heavy", d)} />
-          </div>
+      <LandscapeGate active={touch} />
+      {/* Touch controls float over the whole screen, like a mobile game. */}
+      {touch && stage !== "done" && (
+        <div className="fixed inset-0 z-[55] pointer-events-none select-none">
+          <Joystick
+            onMove={(x, y, sprint) => {
+              setKey("left", x < -0.3);
+              setKey("right", x > 0.3);
+              setKey("sprint", sprint);
+              // Flick the stick up to jump.
+              const up = y < -0.6;
+              if (up && stick.current.jumpArmed) {
+                stick.current.jumpArmed = false;
+                setKey("jump", true);
+              } else if (!up && !stick.current.jumpArmed) {
+                stick.current.jumpArmed = true;
+                setKey("jump", false);
+              }
+            }}
+          />
+          <ActionPad
+            right={{ icon: ITEMS[weapon].emoji, label: weapon === "bow" ? "Shoot" : "Weapon", tone: "red", onPress: (d) => setKey("heavy", d) }}
+            left={{ icon: "👊", label: "Hit", tone: "gold", onPress: (d) => setKey("light", d) }}
+            top={{ icon: carried.includes("knives") ? "🔪" : "🪨", label: "Throw", tone: "blue", onPress: (d) => setKey("throw", d) }}
+            bottom={{
+              icon: "💨", label: "Dodge", tone: "green",
+              onPress: (d) => {
+                // Tap to dodge, keep holding to block.
+                const st = stick.current;
+                if (st.blockTimer) clearTimeout(st.blockTimer);
+                st.blockTimer = null;
+                setKey("dodge", d);
+                if (d) st.blockTimer = setTimeout(() => setKey("block", true), 220);
+                else setKey("block", false);
+              },
+            }}
+          />
+          <InventoryBar
+            slots={carried.map((w) => ({ key: w, emoji: ITEMS[w].emoji, name: ITEMS[w].name }))}
+            selected={weapon}
+            onSelect={(k) => pickSlot(carried.indexOf(k as WeaponId))}
+            hint="Tap a weapon to switch"
+          />
         </div>
       )}
       {!touch && (
-        <p className="text-xs text-gray-500 text-center">
-          Move <Kbd>A</Kbd><Kbd>D</Kbd> · Jump <Kbd>W</Kbd> · Hit <Kbd>J</Kbd> · Heavy <Kbd>K</Kbd> · Block (hold) <Kbd>L</Kbd> ·
-          Dodge <Kbd>Shift</Kbd> · Escape: hold against the edge of the arena
-        </p>
+        <div className="flex flex-col items-center gap-2">
+          <div className="flex gap-1.5">
+            {carried.map((w, i) => (
+              <button
+                key={w}
+                onClick={() => pickSlot(i)}
+                className={`relative w-11 h-11 rounded-lg text-2xl border-2 ${w === weapon ? "border-amber-400 bg-amber-950/50" : "border-zinc-700 bg-zinc-900"}`}
+                title={ITEMS[w].name}
+              >
+                {ITEMS[w].emoji}
+                <span className="absolute bottom-0 right-1 text-[10px] text-gray-400">{i + 1}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500 text-center">
+            Move <Kbd>A</Kbd><Kbd>D</Kbd> · Sprint <Kbd>Shift</Kbd> · Jump <Kbd>W</Kbd> · Hit <Kbd>J</Kbd> · Weapon <Kbd>K</Kbd> ·
+            Throw <Kbd>I</Kbd> · Dodge <Kbd>Space</Kbd> · Block (hold) <Kbd>L</Kbd> · Switch weapon <Kbd>1</Kbd>-<Kbd>6</Kbd> ·
+            Escape: hold against the edge of the arena
+          </p>
+        </div>
       )}
     </div>
   );
@@ -300,26 +365,4 @@ export default function FightArena(props: Props) {
 
 function Kbd({ children }: { children: React.ReactNode }) {
   return <kbd className="px-1.5 py-0.5 mx-0.5 rounded bg-zinc-800 border border-zinc-700 text-gray-300">{children}</kbd>;
-}
-
-function PadButton({
-  label, onPress, accent, small, className = "",
-}: { label: string; onPress: (down: boolean) => void; accent?: boolean; small?: boolean; className?: string }) {
-  return (
-    <button
-      onPointerDown={(e) => {
-        e.preventDefault();
-        (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-        onPress(true);
-      }}
-      onPointerUp={() => onPress(false)}
-      onPointerCancel={() => onPress(false)}
-      onContextMenu={(e) => e.preventDefault()}
-      className={`${className} ${small ? "text-xs" : "text-xl"} w-14 h-14 rounded-full font-bold active:scale-95 ${
-        accent ? "bg-amber-600 active:bg-amber-500" : "bg-zinc-800 active:bg-zinc-700 border border-zinc-600"
-      }`}
-    >
-      {label}
-    </button>
-  );
 }

@@ -13,6 +13,7 @@ import type { FighterSetup, FightResult } from "@/lib/fight/sim";
 import { BOT_NAMES } from "./names";
 import { createRng, type Rng } from "./rng";
 import { SCENES, SCENE_BY_ID, type Choice, type Outcome, type SceneContext } from "./scenes";
+import { parseReport, settleReport } from "@/lib/explore/world";
 
 export type EngineEvent = { kind: GameEvent["kind"]; text: string; tribute_ids: string[] };
 export type PendingFight = { a_id: string; b_id: string; a_start_hp: number; b_start_hp: number; seed: number };
@@ -277,6 +278,7 @@ export function fighterSetup(t: Tribute): FighterSetup {
     color: DISTRICT_COLORS[(t.district - 1) % DISTRICT_COLORS.length],
     hp: Math.max(1, t.health),
     weapon: fightingWeapon(t),
+    weapons: [...new Set(t.inventory.filter((i): i is WeaponId => !!ITEMS[i]?.weapon && i !== "fists"))],
     skill: t.skill,
     strength: t.strength,
     speed: t.speed,
@@ -365,7 +367,7 @@ export type PhaseResolution = {
   quietPhases: number;
 };
 
-type Intent = { seek: number; exposure: number; ally: boolean; betray: boolean };
+type Intent = { seek: number; exposure: number; ally: boolean; betray: boolean; target?: string | null };
 
 export function resolvePhase(
   game: Game, tributes: Tribute[], picks: Map<string, string>, seed: number,
@@ -379,6 +381,29 @@ export function resolvePhase(
 
   // 1. Every living tribute plays out their scene.
   for (const t of startAlive) {
+    // Players who walked the arena map: settle what they actually did.
+    const report = !t.is_bot ? parseReport(picks.get(t.id) ?? "") : null;
+    if (report) {
+      const out = settleReport(game, t, report, rng);
+      t.inventory = out.inventory;
+      t.health = clamp(t.health + out.hp, 0, 100);
+      t.hunger = clamp(t.hunger + out.hunger, 0, 100);
+      const from = t.location;
+      t.location = out.zone;
+      const moved = t.location !== from ? `  (→ ${ZONES[t.location].name})` : "";
+      t.last_outcome = `${out.text}${moved}`;
+      const target = out.target ? startAlive.find((x) => x.id === out.target && x.id !== t.id && x.alive) : undefined;
+      if (target) t.last_outcome += ` You went after ${target.name}.`;
+      intents.set(t.id, {
+        seek: target ? 1 : 0,
+        exposure: out.exposure,
+        ally: out.ally && !target,
+        betray: !!target && target.id === t.ally_id,
+        target: target?.id ?? null,
+      });
+      if (t.health <= 0) deaths.kill(t, report.hurt > 0 ? "the arena's fires" : "their wounds");
+      continue;
+    }
     const scene = t.scene ? SCENE_BY_ID.get(t.scene.id) : undefined;
     if (!scene) {
       intents.set(t.id, { seek: 0, exposure: 0.5, ally: false, betray: false });
@@ -521,9 +546,12 @@ export function resolvePhase(
     const seek = finale ? Math.max(0.8, intents.get(h.id)?.seek ?? 0) : intents.get(h.id)?.seek ?? 0;
     if (engaged.has(h.id) || seek <= 0) continue;
     const prey = living.filter((p) => p.id !== h.id && !engaged.has(p.id) && p.id !== h.ally_id);
-    const target = rng.weighted(prey, (p) => exposure(p) * (p.location === h.location ? 3 : 0.7) + 0.02);
+    // A player who chased someone down on the map goes after exactly them.
+    const chased = intents.get(h.id)?.target;
+    const marked = chased ? prey.find((p) => p.id === chased) : undefined;
+    const target = marked ?? rng.weighted(prey, (p) => exposure(p) * (p.location === h.location ? 3 : 0.7) + 0.02);
     if (!target) continue;
-    const found = finale || rng.chance(clamp(seek * (0.3 + 0.7 * exposure(target)) * pressure, 0, 0.95));
+    const found = finale || (!!marked && rng.chance(0.85)) || rng.chance(clamp(seek * (0.3 + 0.7 * exposure(target)) * pressure, 0, 0.95));
     if (found) {
       if (target.location !== h.location) h.location = target.location;
       engage(h, target);

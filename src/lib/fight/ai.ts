@@ -15,7 +15,7 @@ export function createFightAI(rng: Rng, me: 0 | 1, level: number, boldness = 0.6
   const reaction = Math.round(16 - level * 10); // ticks between decisions
   let wait = rng.int(10, 30); // pause at the start
   let held: FightInput = { ...NO_INPUT };
-  let press: "light" | "heavy" | "dodge" | "jump" | null = null;
+  let press: "light" | "heavy" | "dodge" | "jump" | "throw" | null = null;
   let fleeing = false;
 
   return (state) => {
@@ -63,6 +63,8 @@ export function createFightAI(rng: Rng, me: 0 | 1, level: number, boldness = 0.6
         press = "heavy"; // shoot
       } else if (weapon.ranged && dist < 120 && rng.chance(0.5)) {
         held[away] = true; // archers keep their distance
+      } else if (dist > 220 && dist < 520 && self.stamina > 45 && rng.chance(0.12 + level * 0.1)) {
+        press = "throw"; // chuck something while closing in
       } else if (dist > weapon.reach + 8) {
         held[toward] = true;
         if (rng.chance(0.06)) press = "jump";

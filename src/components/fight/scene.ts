@@ -185,7 +185,7 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
             const far = Math.abs(sf.x - vf.x) > 120;
             vf.x = far ? sf.x : vf.x + (sf.x - vf.x) * 0.45;
             vf.y = vf.y + (sf.y - vf.y) * 0.5;
-            Object.assign(vf, { facing: sf.facing, hp: sf.hp, stamina: sf.stamina, state: sf.state, attack: sf.attack, fleeTimer: sf.fleeTimer, hurt: sf.hurt, timer: sf.timer });
+            Object.assign(vf, { facing: sf.facing, hp: sf.hp, stamina: sf.stamina, state: sf.state, attack: sf.attack, fleeTimer: sf.fleeTimer, hurt: sf.hurt, timer: sf.timer, weapon: sf.weapon });
           });
         }
       }
@@ -242,7 +242,11 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
             sfx.swing(e.heavy);
             break;
           case "shoot":
+          case "throw":
             sfx.shoot();
+            break;
+          case "switch":
+            sfx.swing(false);
             break;
           case "flee":
             sfx.chime();
@@ -271,12 +275,29 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
       g.clear();
       const v = ctl.view;
 
-      // projectiles (arrows)
-      g.lineStyle(3, 0xf5e6c8, 1);
+      // projectiles: arrows, thrown rocks and knives
       for (const p of v.projectiles) {
         const x = mapX(p.x);
         const y = GROUND - p.y;
         const dir = p.vx > 0 ? 1 : -1;
+        if (p.kind === "rock") {
+          g.fillStyle(0x8a8079, 1);
+          g.fillCircle(x, y, 7);
+          g.fillStyle(0xb5aca4, 1);
+          g.fillCircle(x - 2, y - 2, 3);
+          continue;
+        }
+        if (p.kind === "knife") {
+          const spin = now / 40;
+          const cx = Math.cos(spin) * 12;
+          const cy = Math.sin(spin) * 12;
+          g.lineStyle(4, 0xe4e4e7, 1);
+          g.lineBetween(x - cx, y - cy, x + cx, y + cy);
+          g.lineStyle(4, 0x7c2d12, 1);
+          g.lineBetween(x - cx, y - cy, x - cx * 0.4, y - cy * 0.4);
+          continue;
+        }
+        g.lineStyle(3, 0xf5e6c8, 1);
         g.lineBetween(x - dir * 22, y, x + dir * 6, y);
         g.fillStyle(0xd4d4d8, 1);
         g.fillTriangle(x + dir * 12, y, x + dir * 4, y - 4, x + dir * 4, y + 4);
@@ -315,7 +336,8 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
       const flash = f.hurt < 5;
       const body = flash ? 0xffffff : color;
       const dir = f.facing;
-      const weapon = f.setup.weapon;
+      const weapon = f.weapon;
+      this.weapons[i]?.setText(WEAPONS[weapon].name);
 
       // shadow
       g.fillStyle(0x000000, 0.3);

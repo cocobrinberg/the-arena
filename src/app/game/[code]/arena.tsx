@@ -2,8 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
-import { forceResolveFights, nextRound, reportFight, resolveRound, submitChoice } from "@/lib/server/actions";
+import { forceResolveFights, nextRound, reportFight, resolveRound } from "@/lib/server/actions";
 import { fighterSetup } from "@/lib/engine/engine";
 import { isMuted, setMuted, sfx } from "@/lib/sfx";
 import {
@@ -14,6 +13,7 @@ import { Avatar, Bar, Button, Panel, healthColor, useAction } from "@/components
 import type { ReadyRoom } from "./room";
 
 const FightArena = dynamic(() => import("@/components/fight/fight-arena"), { ssr: false });
+const ExploreMap = dynamic(() => import("@/components/explore/explore-map"), { ssr: false });
 
 const BOLDNESS: Record<Personality, number> = { hunter: 0.8, survivor: 0.35, schemer: 0.6 };
 
@@ -206,25 +206,6 @@ function MyTribute({ t, ally, total }: { t: Tribute; ally: Tribute | null; total
 
 function SceneCard({ room, me, myFight }: { room: ReadyRoom; me: Tribute; myFight: Fight | null }) {
   const { game } = room;
-  const [picked, setPicked] = useState<string | null>(null);
-  const { busy, error, run } = useAction();
-  const scene = me.scene;
-  const roundKey = `${game.day}:${game.phase}`;
-
-  // Restore my choice after a reload.
-  useEffect(() => {
-    let cancelled = false;
-    createClient()
-      .from("choices").select("choice_id")
-      .eq("tribute_id", me.id).eq("day", game.day).eq("phase", game.phase)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!cancelled) setPicked((data?.choice_id as string) ?? null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [me.id, game.day, game.phase, roundKey]);
 
   if (game.phase_state === "resolving") {
     return (
@@ -250,43 +231,17 @@ function SceneCard({ room, me, myFight }: { room: ReadyRoom; me: Tribute; myFigh
     );
   }
 
-  if (!scene) return null;
   return (
-    <Panel className="flex flex-col gap-4 animate-[fade-up_0.4s_ease-out]">
+    <div className="flex flex-col gap-2 animate-[fade-up_0.4s_ease-out]">
       {me.last_outcome && game.phase !== "bloodbath" && (
         <p className="text-xs text-gray-500 border-l-2 border-zinc-700 pl-3">Last time: {me.last_outcome}</p>
       )}
-      <div>
-        <h3 className="text-2xl font-bold text-amber-400">{scene.title}</h3>
-        <p className="mt-2 text-gray-200 leading-relaxed text-lg">{scene.text}</p>
-      </div>
-      <div className="flex flex-col gap-2">
-        {scene.choices.map((c) => {
-          const selected = picked === c.id;
-          return (
-            <button
-              key={c.id}
-              disabled={busy}
-              onClick={async () => {
-                setPicked(c.id);
-                const ok = await run(() => submitChoice(game.id, c.id));
-                if (!ok) setPicked(null);
-              }}
-              className={`text-left px-4 py-3 rounded-xl border-2 transition ${
-                selected ? "border-amber-500 bg-amber-950/40" : "border-zinc-800 hover:border-zinc-600 bg-black/40"
-              }`}
-            >
-              <div className="font-semibold">{selected ? "✓ " : ""}{c.label}</div>
-              {c.hint && <div className="text-xs text-gray-400 mt-0.5">{c.hint}</div>}
-            </button>
-          );
-        })}
-      </div>
-      {error && <p className="text-red-400 text-sm">{error}</p>}
+      <ExploreMap game={game} me={me} tributes={room.tributes} />
       <p className="text-xs text-gray-500">
-        {picked ? "Choice locked in. You can change it until the host ends the round." : "Choose before the host ends the round, or you'll play it safe."}
+        Explore until the host ends the round. Grab loot, eat, stay out of the fire, and attack anyone you want to fight.
+        Tap <b>I&apos;m done</b> when you&apos;re ready.
       </p>
-    </Panel>
+    </div>
   );
 }
 
@@ -483,10 +438,10 @@ function HostBar({ room }: { room: ReadyRoom }) {
   const humanFights = pending.some((f) => !tributes.find((t) => t.id === f.a_id)?.is_bot);
   useEffect(() => {
     if (!autoplay || busy) return;
-    // Give players time to choose (45s) and to fight (90s) before the computer steps in.
+    // Give players time to explore (90s) and to fight (90s) before the computer steps in.
     const delay =
       game.phase_state === "recap" ? 5000
-        : game.phase_state === "choosing" ? (allChosen ? 2500 : 45000)
+        : game.phase_state === "choosing" ? (allChosen ? 2500 : 90000)
         : game.phase_state === "fighting" ? (humanFights ? 90000 : 2500)
         : null;
     if (delay === null) return;
@@ -507,7 +462,7 @@ function HostBar({ room }: { room: ReadyRoom }) {
         {game.phase_state === "choosing" && (
           <>
             <span className="text-sm text-gray-300">
-              {livingHumans.length ? `${chosen}/${livingHumans.length} players have chosen` : "Only bots left"}
+              {livingHumans.length ? `${chosen}/${livingHumans.length} players are ready` : "Only bots left"}
             </span>
             <Button disabled={busy} onClick={() => run(() => resolveRound(game.id))} className={allChosen ? "" : "opacity-80"}>
               End {phaseLabel(game.phase, game.day)}
@@ -534,7 +489,7 @@ function HostBar({ room }: { room: ReadyRoom }) {
         )}
         <label
           className="flex items-center gap-2 text-sm text-gray-400 ml-auto cursor-pointer"
-          title="Moves the game along by itself: waits up to 45s for choices and 90s for player fights."
+          title="Moves the game along by itself: gives players up to 90s in the arena and 90s for fights."
         >
           <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.target.checked)} className="accent-amber-500" />
           Auto-play

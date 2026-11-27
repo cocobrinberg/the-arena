@@ -35,3 +35,9 @@ body {
   70% { transform: scale(1.08); opacity: 1; }
   100% { transform: scale(1); }
 }
+
+@keyframes rotate-hint {
+  0%, 20% { transform: rotate(0deg); }
+  50%, 80% { transform: rotate(-90deg); }
+  100% { transform: rotate(0deg); }
+}

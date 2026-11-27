@@ -56,11 +56,14 @@ export default function PracticePage() {
         </div>
 
         <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 text-sm text-gray-300 space-y-1">
-          <p><b>Move</b> A / D or arrows · <b>Jump</b> W or Space</p>
-          <p><b>Hit</b> J (fast) · <b>Heavy</b> K (slow, powerful, breaks blocks; shoots with a bow)</p>
-          <p><b>Block</b> hold L · <b>Dodge</b> Shift (you&apos;re untouchable for a moment)</p>
+          <p><b>Move</b> A / D · <b>Sprint</b> Shift · <b>Jump</b> W</p>
+          <p><b>Hit</b> J (fast) · <b>Weapon</b> K (slow, powerful; shoots with a bow) · <b>Throw</b> I</p>
+          <p><b>Dodge</b> Space · <b>Block</b> hold L</p>
           <p><b>Escape</b> hold against the edge of the arena</p>
-          <p className="text-gray-500">On a phone, use the on-screen buttons.</p>
+          <p className="text-gray-500">
+            On a phone: joystick on the left (hold it pushed to sprint, flick up to jump). On the right: Weapon, Hit,
+            Throw, and Dodge (hold it to block).
+          </p>
         </div>
 
         <Button onClick={() => { setRound((r) => r + 1); setFighting(true); }} className="text-lg py-3">

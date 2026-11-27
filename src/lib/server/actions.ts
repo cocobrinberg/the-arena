@@ -12,6 +12,7 @@ import {
   simulateTributeFight, startArena, type EngineEvent,
 } from "@/lib/engine/engine";
 import { createRng, randomSeed } from "@/lib/engine/rng";
+import { parseReport } from "@/lib/explore/world";
 import type { FightResult } from "@/lib/fight/sim";
 import type { Fight, Game, GameEntry, ReapingSlot, Skill, Tribute } from "@/lib/game";
 
@@ -254,6 +255,34 @@ export async function submitChoice(gameId: string, choiceId: string) {
     );
     if (error) throw error;
     await db.from("tributes").update({ has_chosen: true }).eq("id", t.id);
+  });
+}
+
+// Save what a player has done on the arena map so far this round. Sent
+// every few seconds while they play; the round resolves from the latest one.
+export async function submitExplore(gameId: string, reportJson: string) {
+  return run(async () => {
+    const report = parseReport(reportJson);
+    if (!report) throw new GameError("That map report didn't make sense.");
+    const uid = await currentUserId();
+    const db = createAdminClient();
+    const game = await getGame(db, gameId);
+    if (game.status !== "arena" || game.phase_state !== "choosing") {
+      throw new GameError("Too late: the host already ended this round.");
+    }
+    const { data: tribute } = await db
+      .from("tributes").select("id").eq("game_id", gameId).eq("user_id", uid).eq("alive", true).maybeSingle();
+    if (!tribute) throw new GameError("You don't have a living tribute.");
+
+    const { error } = await db.from("choices").upsert(
+      {
+        game_id: gameId, tribute_id: tribute.id, day: game.day, phase: game.phase,
+        scene_id: "explore", choice_id: JSON.stringify(report),
+      },
+      { onConflict: "tribute_id,day,phase" },
+    );
+    if (error) throw error;
+    if (report.done) await db.from("tributes").update({ has_chosen: true }).eq("id", tribute.id);
   });
 }
 

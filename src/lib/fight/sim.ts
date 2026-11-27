@@ -20,11 +20,20 @@ export type FightInput = {
   heavy: boolean;
   block: boolean;
   dodge: boolean;
+  sprint: boolean;
+  throw: boolean;
+  slot: number; // index into setup.weapons to switch to, -1 = keep current
 };
+export type ButtonKey = Exclude<keyof FightInput, "slot">;
 
 export const NO_INPUT: FightInput = {
   left: false, right: false, jump: false, light: false, heavy: false, block: false, dodge: false,
+  sprint: false, throw: false, slot: -1,
 };
+
+// Throwing: a rock, or a blade if you carry throwing knives.
+const THROW: AttackSpec = { dmg: 0, windup: 8, active: 2, recover: 12, stamina: 16 };
+const THROW_SPEED = 12;
 
 type AttackSpec = { dmg: number; windup: number; active: number; recover: number; stamina: number };
 type WeaponSpec = {
@@ -73,6 +82,7 @@ export type FighterSetup = {
   color: string;
   hp: number;
   weapon: WeaponId;
+  weapons?: WeaponId[]; // everything they carry, to switch between
   skill: Skill;
   strength: number;
   speed: number;
@@ -88,19 +98,21 @@ export type Fighter = {
   facing: 1 | -1;
   hp: number;
   stamina: number;
+  weapon: WeaponId; // what they're holding right now
   state: FighterState;
   timer: number;
-  attack: "light" | "heavy" | null;
+  attack: "light" | "heavy" | "throw" | null;
   hitDone: boolean;
   invuln: number;
   fleeTimer: number;
   hurt: number; // ticks since last hit, for flashing
   prev: FightInput;
-  buffer: "light" | "heavy" | "dodge" | null; // pressed while busy, fires when free
+  buffer: "light" | "heavy" | "dodge" | "throw" | null; // pressed while busy, fires when free
   bufferTtl: number;
 };
 
-export type Projectile = { x: number; y: number; vx: number; owner: 0 | 1; dmg: number; ttl: number };
+export type ProjectileKind = "arrow" | "rock" | "knife";
+export type Projectile = { x: number; y: number; vx: number; owner: 0 | 1; dmg: number; ttl: number; kind: ProjectileKind };
 
 export type SimEvent =
   | { type: "hit"; who: 0 | 1; x: number; y: number; dmg: number; heavy: boolean }
@@ -108,6 +120,8 @@ export type SimEvent =
   | { type: "miss"; who: 0 | 1; x: number; y: number }
   | { type: "shoot"; who: 0 | 1 }
   | { type: "swing"; who: 0 | 1; heavy: boolean }
+  | { type: "throw"; who: 0 | 1 }
+  | { type: "switch"; who: 0 | 1 }
   | { type: "ko"; who: 0 | 1 }
   | { type: "flee"; who: 0 | 1 }
   | { type: "time" };
@@ -127,9 +141,14 @@ export type FightState = {
   result: FightResult | null;
 };
 
-function derived(s: FighterSetup) {
+// Weapons a fighter can switch between (bare hands always come last).
+export function carriedWeapons(s: FighterSetup): WeaponId[] {
+  return s.weapons ?? (s.weapon !== "fists" ? [s.weapon] : []);
+}
+
+function derived(s: FighterSetup, weapon: WeaponId = s.weapon) {
   const proficient =
-    (s.skill === "fists" && s.weapon === "fists") || (s.skill as string) === s.weapon;
+    (s.skill === "fists" && weapon === "fists") || (s.skill as string) === weapon;
   return {
     dmgMult: (0.82 + 0.07 * s.strength) * (proficient ? 1.2 : 1),
     walk: 2.6 + 0.35 * s.speed,
@@ -142,7 +161,7 @@ function derived(s: FighterSetup) {
 
 export function createFight(a: FighterSetup, b: FighterSetup): FightState {
   const make = (setup: FighterSetup, x: number, facing: 1 | -1): Fighter => ({
-    setup, x, y: 0, vx: 0, vy: 0, facing, hp: Math.max(1, setup.hp), stamina: 100,
+    setup, x, y: 0, vx: 0, vy: 0, facing, hp: Math.max(1, setup.hp), stamina: 100, weapon: setup.weapon,
     state: "idle", timer: 0, attack: null, hitDone: false, invuln: 0, fleeTimer: 0,
     hurt: 999, prev: NO_INPUT, buffer: null, bufferTtl: 0,
   });
@@ -159,7 +178,7 @@ const busy = (s: FighterState) =>
   s === "windup" || s === "active" || s === "recover" || s === "dodge" || s === "hitstun";
 
 function damage(base: number, attacker: Fighter, target: Fighter) {
-  return Math.max(1, Math.round(base * derived(attacker.setup).dmgMult * derived(target.setup).dmgTaken));
+  return Math.max(1, Math.round(base * derived(attacker.setup, attacker.weapon).dmgMult * derived(target.setup).dmgTaken));
 }
 
 function applyHit(
@@ -222,9 +241,10 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
     const me = state.f[i];
     const other = state.f[1 - i];
     const input = inputs[i];
-    const rawPressed = (k: keyof FightInput) => input[k] && !me.prev[k];
-    const d = derived(me.setup);
-    const weapon = WEAPONS[me.setup.weapon];
+    const rawPressed = (k: ButtonKey) => input[k] && !me.prev[k];
+    const d = derived(me.setup, me.weapon);
+    const weapon = WEAPONS[me.weapon];
+    const specOf = (a: NonNullable<Fighter["attack"]>) => (a === "throw" ? THROW : weapon[a]);
     const grounded = me.y <= 0;
     me.hurt++;
 
@@ -233,13 +253,13 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
     // Input buffer: an attack or dodge pressed while busy fires as soon as you're free.
     if (me.bufferTtl > 0) me.bufferTtl--;
     else me.buffer = null;
-    for (const k of ["light", "heavy", "dodge"] as const) {
+    for (const k of ["light", "heavy", "dodge", "throw"] as const) {
       if (rawPressed(k) && busy(me.state)) {
         me.buffer = k;
         me.bufferTtl = 12;
       }
     }
-    const pressed = (k: keyof FightInput) => {
+    const pressed = (k: ButtonKey) => {
       if (rawPressed(k)) return true;
       if (!busy(me.state) && me.buffer === k) {
         me.buffer = null;
@@ -258,14 +278,22 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
       case "windup":
         me.vx *= 0.6;
         if (--me.timer <= 0) {
-          const spec = weapon[me.attack!];
+          const spec = specOf(me.attack!);
           me.state = "active";
           me.timer = spec.active;
           me.hitDone = false;
-          if (me.attack === "heavy" && weapon.ranged) {
+          if (me.attack === "throw") {
+            const knife = (me.setup.weapons ?? [me.setup.weapon]).includes("knives");
+            state.projectiles.push({
+              x: me.x + me.facing * 26, y: me.y + 84, vx: me.facing * THROW_SPEED,
+              owner: i, dmg: knife ? 11 : 6, ttl: 80, kind: knife ? "knife" : "rock",
+            });
+            state.events.push({ type: "throw", who: i });
+            me.hitDone = true;
+          } else if (me.attack === "heavy" && weapon.ranged) {
             state.projectiles.push({
               x: me.x + me.facing * 30, y: me.y + 70, vx: me.facing * weapon.ranged.speed,
-              owner: i, dmg: weapon.ranged.dmg, ttl: 90,
+              owner: i, dmg: weapon.ranged.dmg, ttl: 90, kind: "arrow",
             });
             state.events.push({ type: "shoot", who: i });
             me.hitDone = true;
@@ -273,7 +301,7 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
         }
         break;
       case "active": {
-        const spec = weapon[me.attack!];
+        const spec = specOf(me.attack!);
         if (!me.hitDone) {
           const dx = other.x - me.x;
           const inFront = Math.sign(dx) === me.facing || Math.abs(dx) < 10;
@@ -311,28 +339,39 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
           me.state = "idle";
         }
 
+        // Switch to another carried weapon.
+        const carried = carriedWeapons(me.setup);
+        const pick = input.slot >= 0 ? carried[input.slot] ?? (input.slot === carried.length ? "fists" : undefined) : undefined;
+        if (pick && pick !== me.weapon) {
+          me.weapon = pick;
+          state.events.push({ type: "switch", who: i });
+        }
+
         if (me.state !== "block") {
           const wantDodge = pressed("dodge");
           const wantHeavy = !wantDodge && pressed("heavy");
           const wantLight = !wantDodge && !wantHeavy && pressed("light");
-          const attack = wantHeavy ? "heavy" : wantLight ? "light" : null;
+          const wantThrow = !wantDodge && !wantHeavy && !wantLight && pressed("throw");
+          const attack = wantHeavy ? "heavy" : wantLight ? "light" : wantThrow ? "throw" : null;
           if (wantDodge && grounded && me.stamina >= 20) {
             me.state = "dodge";
             me.timer = 18;
             me.invuln = 14;
             me.stamina -= 20;
             me.vx = (move || -me.facing) * 9;
-          } else if (attack && me.stamina >= weapon[attack].stamina) {
+          } else if (attack && me.stamina >= specOf(attack).stamina) {
             me.attack = attack;
-            const spec = weapon[attack];
+            const spec = specOf(attack);
             me.stamina -= spec.stamina;
             me.state = "windup";
             me.timer = Math.max(2, Math.round(spec.windup * d.windupMult));
             me.vx *= 0.3;
-            state.events.push({ type: "swing", who: i, heavy: me.attack === "heavy" });
+            if (attack !== "throw") state.events.push({ type: "swing", who: i, heavy: attack === "heavy" });
           } else {
             if (pressed("jump") && grounded) me.vy = JUMP_V;
-            if (move !== 0) me.vx = move * d.walk;
+            const sprinting = input.sprint && move !== 0 && grounded && me.stamina > 5;
+            if (sprinting) me.stamina -= d.regen + 0.45; // sprinting costs stamina
+            if (move !== 0) me.vx = move * d.walk * (sprinting ? 1.5 : 1);
             else if (grounded) me.vx *= 0.6;
             me.state = me.y > 0 || me.vy > 0 ? "air" : move !== 0 ? "walk" : "idle";
           }
@@ -409,8 +448,8 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
 // A compact snapshot for sending over the network (authority -> other player).
 export type Snapshot = {
   t: number;
-  f: [number, number, number, number, number, string, number, string | null, number, number][];
-  p: [number, number, number][];
+  f: [number, number, number, number, number, string, number, string | null, number, number, string][];
+  p: [number, number, number, string][];
   e: SimEvent[];
   r: FightResult | null;
 };
@@ -420,9 +459,9 @@ export function snapshot(state: FightState): Snapshot {
     t: state.tick,
     f: state.f.map((f) => [
       Math.round(f.x * 10) / 10, Math.round(f.y * 10) / 10, f.facing, f.hp, Math.round(f.stamina),
-      f.state, f.timer, f.attack, f.fleeTimer, f.hurt,
+      f.state, f.timer, f.attack, f.fleeTimer, f.hurt, f.weapon,
     ]) as Snapshot["f"],
-    p: state.projectiles.map((p) => [Math.round(p.x), Math.round(p.y), p.vx > 0 ? 1 : -1]),
+    p: state.projectiles.map((p) => [Math.round(p.x), Math.round(p.y), p.vx > 0 ? 1 : -1, p.kind]),
     e: state.events,
     r: state.result,
   };
@@ -438,8 +477,11 @@ export function applySnapshot(state: FightState, s: Snapshot) {
     f.attack = v[7] as Fighter["attack"];
     f.fleeTimer = v[8];
     f.hurt = v[9];
+    if (v[10]) f.weapon = v[10] as WeaponId;
   });
-  state.projectiles = s.p.map(([x, y, dir]) => ({ x, y, vx: dir * 14, owner: 0, dmg: 0, ttl: 2 }));
+  state.projectiles = s.p.map(([x, y, dir, kind]) => ({
+    x, y, vx: dir * 14, owner: 0, dmg: 0, ttl: 2, kind: (kind ?? "arrow") as ProjectileKind,
+  }));
   state.events = s.e;
   state.result = s.r;
 }
