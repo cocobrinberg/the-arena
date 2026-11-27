@@ -57,6 +57,10 @@ export default function Arena({ room }: { room: ReadyRoom }) {
           (f.status === "pending" || opened.includes(f.id)),
       ) ?? null
     : null;
+  // The fallen (and spectators) can watch any fight that's still going.
+  const canWatch = !me || !me.alive;
+  const [watchingId, setWatchingId] = useState<string | null>(null);
+  const watched = canWatch && !activeFight ? fights.find((f) => f.id === watchingId) ?? null : null;
 
   return (
     <main className={`min-h-screen bg-gradient-to-b ${style.bg} via-black to-black text-white px-3 sm:px-4 py-5 pb-28`}>
@@ -69,7 +73,7 @@ export default function Arena({ room }: { room: ReadyRoom }) {
               <Panel><p className="text-gray-300">👁️ You&apos;re watching these Games as a spectator.</p></Panel>
             )}
             {me?.alive && <SceneCard room={room} me={me} myFight={myFight} />}
-            {game.phase_state === "fighting" && <FightsUnderway fights={fights} byId={byId} />}
+            {game.phase_state === "fighting" && <FightsUnderway fights={fights} byId={byId} onWatch={canWatch ? setWatchingId : undefined} />}
           </div>
           <div className="flex flex-col gap-5">
             <EventFeed events={events} />
@@ -90,6 +94,9 @@ export default function Arena({ room }: { room: ReadyRoom }) {
           onOpen={() => setOpened((o) => [...o, activeFight.id])}
           onClose={() => setDismissed((d) => [...d, activeFight.id])}
         />
+      )}
+      {watched && (
+        <WatchFight key={watched.id} fight={watched} byId={byId} phase={game.phase} onClose={() => setWatchingId(null)} />
       )}
       {isHost && <HostBar room={room} />}
     </main>
@@ -155,7 +162,7 @@ function MyTribute({ t, ally, total }: { t: Tribute; ally: Tribute | null; total
           {t.name} was killed by <b>{t.killed_by}</b> on day {t.died_day}. You placed{" "}
           <b className="text-amber-400">#{t.place}</b> of {total}{t.kills ? ` with ${t.kills} kill${t.kills > 1 ? "s" : ""}` : ""}.
         </p>
-        <p className="text-sm text-gray-500">Stay and watch who wins.</p>
+        <p className="text-sm text-gray-500">Stay and watch who wins. You can tune in to any fight while it&apos;s happening.</p>
       </Panel>
     );
   }
@@ -316,7 +323,38 @@ function FightPrompt({
   );
 }
 
-function FightsUnderway({ fights, byId }: { fights: Fight[]; byId: Map<string, Tribute> }) {
+function WatchFight({
+  fight, byId, phase, onClose,
+}: {
+  fight: Fight; byId: Map<string, Tribute>; phase: string; onClose: () => void;
+}) {
+  const a = byId.get(fight.a_id);
+  const b = byId.get(fight.b_id);
+  // Same frozen setups the fighters themselves use.
+  const [setups] = useState(() =>
+    a && b ? [{ ...fighterSetup(a), hp: fight.a_start_hp }, { ...fighterSetup(b), hp: fight.b_start_hp }] as const : null,
+  );
+  if (!setups) return null;
+  return (
+    <FightArena
+      mode="watch"
+      fightId={fight.id}
+      me={0}
+      a={setups[0]}
+      b={setups[1]}
+      seed={fight.seed}
+      backdrop={phase === "night" ? "night" : phase === "bloodbath" ? "bloodbath" : "day"}
+      over={fight.status !== "pending"}
+      onClose={onClose}
+    />
+  );
+}
+
+function FightsUnderway({
+  fights, byId, onWatch,
+}: {
+  fights: Fight[]; byId: Map<string, Tribute>; onWatch?: (id: string) => void;
+}) {
   const pending = fights.filter((f) => f.status === "pending");
   if (!pending.length) return null;
   return (
@@ -327,7 +365,16 @@ function FightsUnderway({ fights, byId }: { fights: Fight[]; byId: Map<string, T
           <span>{byId.get(f.a_id)?.name}</span>
           <span className="text-gray-500">vs</span>
           <span>{byId.get(f.b_id)?.name}</span>
-          <span className="ml-auto text-xs text-gray-500 animate-pulse">fighting…</span>
+          {onWatch ? (
+            <button
+              onClick={() => onWatch(f.id)}
+              className="ml-auto px-3 py-1 rounded-lg border border-red-800 text-red-300 hover:border-red-500 hover:text-red-200 text-xs font-semibold"
+            >
+              👁️ Watch
+            </button>
+          ) : (
+            <span className="ml-auto text-xs text-gray-500 animate-pulse">fighting…</span>
+          )}
         </div>
       ))}
     </Panel>

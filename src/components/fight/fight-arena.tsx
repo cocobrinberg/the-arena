@@ -18,7 +18,7 @@ import { createFightScene, VIEW_H, VIEW_W, type Backdrop, type FightController }
 import { Fight3D } from "./fight-3d";
 
 type Props = {
-  mode: "practice" | "bot" | "pvp";
+  mode: "practice" | "bot" | "pvp" | "watch";
   fightId?: string;
   me: 0 | 1;
   a: FighterSetup;
@@ -29,6 +29,8 @@ type Props = {
   practiceLevel?: number;
   onResult?: (result: FightResult) => void;
   onClose: () => void;
+  /** Spectators: the fight was settled (e.g. by the host) before any of it streamed in. */
+  over?: boolean;
 };
 
 type Stage = "loading" | "waiting" | "fighting" | "done";
@@ -36,11 +38,13 @@ type RemoteScene = { remoteEvents(events: SimEvent[]): void };
 
 export default function FightArena(props: Props) {
   const { mode, fightId, me, a, b, seed, backdrop, onResult, onClose } = props;
-  const authority = mode !== "pvp" || me === 0;
+  const watching = mode === "watch";
+  // Whoever runs the simulation: you in practice/bot fights, side 0 in PvP, never a spectator.
+  const authority = watching ? false : mode !== "pvp" || me === 0;
   const holder = useRef<HTMLDivElement>(null);
   const canvas3d = useRef<HTMLCanvasElement>(null);
   const ctlRef = useRef<FightController | null>(null);
-  const [stage, setStage] = useState<Stage>(mode === "pvp" ? "waiting" : "loading");
+  const [stage, setStage] = useState<Stage>(mode === "pvp" || watching ? "waiting" : "loading");
   const [result, setResult] = useState<FightResult | null>(null);
   const [ghostReady, setGhostReady] = useState(false);
   const touch = useIsTouch();
@@ -112,10 +116,11 @@ export default function FightArena(props: Props) {
       ctl.ai = createFightAI(rng, opp, aiLevel(oppSetup), props.opponentBoldness ?? 0.7);
     }
 
-    // ---- networking for player-vs-player
-    if (mode === "pvp" && fightId) {
+    // ---- networking: PvP sync, plus a live feed for spectators of any arena fight
+    if (fightId && mode !== "practice") {
       channel = supabase.channel(`fight:${fightId}`, {
-        config: { broadcast: { self: false }, presence: { key: String(me) } },
+        // Spectators get their own presence key so they never count as the opponent arriving.
+        config: { broadcast: { self: false }, presence: { key: watching ? `watch-${Math.random()}` : String(me) } },
       });
       const lastCounters: Record<string, number> = { jump: 0, light: 0, heavy: 0, dodge: 0, throw: 0 };
       channel
@@ -142,25 +147,27 @@ export default function FightArena(props: Props) {
         })
         .on("presence", { event: "sync" }, () => {
           const present = channel!.presenceState();
-          if (authority && present[String(opp)]) {
+          if (mode === "pvp" && authority && present[String(opp)]) {
             begin();
             channel!.send({ type: "broadcast", event: "start", payload: {} });
           }
         })
         .subscribe((status) => {
-          if (status === "SUBSCRIBED") void channel!.track({ side: me });
+          if (status === "SUBSCRIBED" && mode === "pvp") void channel!.track({ side: me });
         });
 
       if (authority) {
         ctl.onSnapshotDue = (events) => {
           channel!.send({ type: "broadcast", event: "snap", payload: { ...snapshot(ctl.state), e: events } });
         };
+      }
+      if (authority && mode === "pvp") {
         ghostTimer = setTimeout(() => setGhostReady(true), 20000);
         startGhostRef.current = () => {
           ctl.ai = createFightAI(rng, opp, aiLevel(oppSetup), 0.7);
           begin();
         };
-      } else {
+      } else if (mode === "pvp") {
         const sendInput = () =>
           channel!.send({
             type: "broadcast", event: "input",
@@ -220,6 +227,7 @@ export default function FightArena(props: Props) {
 
     // ---- keyboard
     const onKey = (down: boolean) => (e: KeyboardEvent) => {
+      if (watching) return;
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
       // 1-6 pick a weapon from the inventory bar.
       const digit = /^Digit([1-6])$/.exec(e.code);
@@ -276,7 +284,12 @@ export default function FightArena(props: Props) {
   const them = me === 0 ? b : a;
 
   let verdict = "";
-  if (result) {
+  if (result && watching) {
+    const names = [a.name, b.name];
+    if (result.reason === "ko") verdict = `${names[result.winner!]} wins`;
+    else if (result.reason === "fled") verdict = `${names[result.fled!]} escaped`;
+    else verdict = "Both survive";
+  } else if (result) {
     if (result.reason === "ko") verdict = result.winner === me ? "Victory" : "You have fallen";
     else if (result.reason === "fled") verdict = result.fled === me ? "You escaped" : `${them.name} escaped`;
     else verdict = "You both survive";
@@ -286,13 +299,20 @@ export default function FightArena(props: Props) {
     <div className="fixed inset-0 z-50 bg-black flex flex-col items-center justify-center p-2 sm:p-4 gap-3 touch-manipulation">
       {/* touch-manipulation stops double-tap zoom while mashing buttons */}
       <div className="w-full max-w-5xl flex items-center justify-between text-sm text-gray-300 px-1">
+        {watching ? (
+          <span>
+            <span className="text-red-400 font-semibold">👁️ Watching</span> <b>{a.name}</b> ({WEAPONS[a.weapon].name}) vs{" "}
+            <b>{b.name}</b> ({WEAPONS[b.weapon].name})
+          </span>
+        ) : (
         <span>
           <b className="text-amber-400">{meSetup.name}</b> ({WEAPONS[meSetup.weapon].name}) vs{" "}
           <b>{them.name}</b> ({WEAPONS[them.weapon].name})
         </span>
-        {mode === "practice" && (
+        )}
+        {(mode === "practice" || watching) && (
           <button onClick={onClose} className="px-3 py-1 border border-zinc-600 rounded hover:border-amber-500">
-            Leave practice
+            {watching ? "Stop watching" : "Leave practice"}
           </button>
         )}
       </div>
@@ -307,10 +327,27 @@ export default function FightArena(props: Props) {
 
         {stage === "waiting" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/70 text-center p-4">
-            <p className="text-2xl font-bold text-amber-400 animate-pulse">
-              Waiting for {them.name} to enter the fight…
-            </p>
-            <p className="text-gray-400 text-sm">They need to have the game open. The fight starts the moment they arrive.</p>
+            {watching && props.over ? (
+              <>
+                <p className="text-2xl font-bold text-amber-400">This fight is over</p>
+                <p className="text-gray-400 text-sm">Check the arena feed for how it ended.</p>
+                <button onClick={onClose} className="px-6 py-3 bg-amber-600 hover:bg-amber-500 rounded font-semibold">
+                  Back to the arena
+                </button>
+              </>
+            ) : watching ? (
+              <>
+                <p className="text-2xl font-bold text-amber-400 animate-pulse">Waiting for the fight to begin…</p>
+                <p className="text-gray-400 text-sm">You&apos;ll see it live as soon as the tributes start fighting.</p>
+              </>
+            ) : (
+              <>
+                <p className="text-2xl font-bold text-amber-400 animate-pulse">
+                  Waiting for {them.name} to enter the fight…
+                </p>
+                <p className="text-gray-400 text-sm">They need to have the game open. The fight starts the moment they arrive.</p>
+              </>
+            )}
             {authority && ghostReady && (
               <button
                 onClick={() => startGhostRef.current()}
@@ -328,15 +365,15 @@ export default function FightArena(props: Props) {
               {verdict}
             </p>
             <button onClick={onClose} className="px-6 py-3 bg-amber-600 hover:bg-amber-500 rounded font-semibold">
-              {mode === "practice" ? "Back to training" : "Continue"}
+              {mode === "practice" ? "Back to training" : watching ? "Back to the arena" : "Continue"}
             </button>
           </div>
         )}
       </div>
 
-      <LandscapeGate active={touch} />
+      <LandscapeGate active={touch && !watching} />
       {/* Touch controls float over the whole screen, like a mobile game. */}
-      {touch && stage !== "done" && (
+      {touch && !watching && stage !== "done" && (
         <div className="fixed inset-0 z-[55] pointer-events-none select-none">
           <Joystick
             onMove={(x, y, sprint) => {
@@ -383,7 +420,7 @@ export default function FightArena(props: Props) {
           />
         </div>
       )}
-      {!touch && (
+      {!touch && !watching && (
         <div className="flex flex-col items-center gap-2">
           <div className="flex gap-1.5">
             {carried.map((w, i) => (
