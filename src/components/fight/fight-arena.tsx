@@ -39,6 +39,10 @@ export default function FightArena(props: Props) {
   const [stage, setStage] = useState<Stage>(mode === "pvp" ? "waiting" : "loading");
   const [result, setResult] = useState<FightResult | null>(null);
   const [ghostReady, setGhostReady] = useState(false);
+  // Any touchscreen gets on-screen buttons (phones, tablets, touch laptops).
+  const [touch] = useState(
+    () => typeof window !== "undefined" && (window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0),
+  );
   const startGhostRef = useRef<() => void>(() => {});
   const sceneRef = useRef<RemoteScene | null>(null);
   const resultSent = useRef(false);
@@ -218,7 +222,8 @@ export default function FightArena(props: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-center p-2 sm:p-4 gap-3">
+    <div className="fixed inset-0 z-50 bg-black flex flex-col items-center justify-center p-2 sm:p-4 gap-3 touch-manipulation">
+      {/* touch-manipulation stops double-tap zoom while mashing buttons */}
       <div className="w-full max-w-5xl flex items-center justify-between text-sm text-gray-300 px-1">
         <span>
           <b className="text-amber-400">{meSetup.name}</b> ({WEAPONS[meSetup.weapon].name}) vs{" "}
@@ -231,7 +236,11 @@ export default function FightArena(props: Props) {
         )}
       </div>
 
-      <div className="relative w-full max-w-5xl aspect-video bg-zinc-900 rounded-lg overflow-hidden border border-zinc-800">
+      <div
+        className="relative max-w-5xl aspect-video bg-zinc-900 rounded-lg overflow-hidden border border-zinc-800"
+        // Fit the screen in both directions (phones held sideways included).
+        style={{ width: `min(100%, calc((100dvh - ${touch ? "13rem" : "6rem"}) * 16 / 9))` }}
+      >
         <div ref={holder} className="absolute inset-0" />
 
         {stage === "waiting" && (
@@ -263,24 +272,28 @@ export default function FightArena(props: Props) {
         )}
       </div>
 
-      {/* Touch controls */}
-      <div className="w-full max-w-5xl flex justify-between items-end gap-3 select-none touch-none sm:hidden px-1">
-        <div className="grid grid-cols-2 gap-2">
-          <PadButton label="⤒" className="col-span-2 justify-self-center" onPress={(d) => setKey("jump", d)} />
-          <PadButton label="◀" onPress={(d) => setKey("left", d)} />
-          <PadButton label="▶" onPress={(d) => setKey("right", d)} />
+      {/* Touch controls: below the fight when upright, floating over it when sideways. */}
+      {touch && (
+        <div className="w-full max-w-5xl flex justify-between items-end gap-3 select-none touch-none px-1 landscape:fixed landscape:inset-x-4 landscape:bottom-4 landscape:w-auto landscape:max-w-none landscape:z-[55] landscape:pointer-events-none">
+          <div className="grid grid-cols-2 gap-2 landscape:pointer-events-auto landscape:opacity-80">
+            <PadButton label="⤒" className="col-span-2 justify-self-center" onPress={(d) => setKey("jump", d)} />
+            <PadButton label="◀" onPress={(d) => setKey("left", d)} />
+            <PadButton label="▶" onPress={(d) => setKey("right", d)} />
+          </div>
+          <div className="grid grid-cols-2 gap-2 landscape:pointer-events-auto landscape:opacity-80">
+            <PadButton label="Dodge" small onPress={(d) => setKey("dodge", d)} />
+            <PadButton label="Block" small onPress={(d) => setKey("block", d)} />
+            <PadButton label="Hit" accent onPress={(d) => setKey("light", d)} />
+            <PadButton label="Heavy" accent small onPress={(d) => setKey("heavy", d)} />
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <PadButton label="Dodge" small onPress={(d) => setKey("dodge", d)} />
-          <PadButton label="Block" small onPress={(d) => setKey("block", d)} />
-          <PadButton label="Hit" accent onPress={(d) => setKey("light", d)} />
-          <PadButton label="Heavy" accent small onPress={(d) => setKey("heavy", d)} />
-        </div>
-      </div>
-      <p className="hidden sm:block text-xs text-gray-500 text-center">
-        Move <Kbd>A</Kbd><Kbd>D</Kbd> · Jump <Kbd>W</Kbd> · Hit <Kbd>J</Kbd> · Heavy <Kbd>K</Kbd> · Block (hold) <Kbd>L</Kbd> ·
-        Dodge <Kbd>Shift</Kbd> · Escape: hold against the edge of the arena
-      </p>
+      )}
+      {!touch && (
+        <p className="text-xs text-gray-500 text-center">
+          Move <Kbd>A</Kbd><Kbd>D</Kbd> · Jump <Kbd>W</Kbd> · Hit <Kbd>J</Kbd> · Heavy <Kbd>K</Kbd> · Block (hold) <Kbd>L</Kbd> ·
+          Dodge <Kbd>Shift</Kbd> · Escape: hold against the edge of the arena
+        </p>
+      )}
     </div>
   );
 }
