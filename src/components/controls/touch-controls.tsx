@@ -122,7 +122,7 @@ export function Joystick({
         style={{
           left: shown ? shown.x : 110,
           top: shown ? shown.y : "calc(100% - 110px)",
-          opacity: shown ? 1 : 0.45,
+          opacity: shown ? 0.7 : 0.3,
         }}
       >
         {/* base */}
@@ -131,7 +131,7 @@ export function Joystick({
           style={{
             width: R * 2 + 28,
             height: R * 2 + 28,
-            background: "radial-gradient(circle at 50% 45%, rgba(255,255,255,0.16), rgba(255,255,255,0.05) 60%, rgba(0,0,0,0.25))",
+            background: "radial-gradient(circle at 50% 45%, rgba(255,255,255,0.10), rgba(255,255,255,0.03) 60%, rgba(0,0,0,0.12))",
             border: `3px solid ${sprint ? "rgba(251,146,60,0.9)" : "rgba(255,255,255,0.35)"}`,
             boxShadow: sprint ? "0 0 24px rgba(251,146,60,0.6), inset 0 0 18px rgba(251,146,60,0.35)" : "inset 0 0 18px rgba(0,0,0,0.4)",
           }}
@@ -225,7 +225,7 @@ function RoundButton({ spec, size }: { spec: PadButtonSpec; size: number }) {
         boxShadow: down
           ? `0 0 22px ${mid}, inset 0 4px 10px rgba(0,0,0,0.35)`
           : "0 6px 14px rgba(0,0,0,0.55), inset 0 -5px 10px rgba(0,0,0,0.25)",
-        opacity: 0.92,
+        opacity: down ? 0.8 : 0.5,
       }}
     >
       <span className="leading-none drop-shadow" style={{ fontSize: size * 0.36 }}>{spec.icon}</span>
@@ -279,12 +279,12 @@ export function InventoryBar({
   const current = slots.find((s) => s.key === selected);
   return (
     <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none max-w-[calc(100%-1rem)]">
-      <div className="text-[11px] font-bold text-white/90 bg-black/50 rounded-full px-3 py-0.5 whitespace-nowrap">
+      <div className="text-[11px] font-bold text-white/90 bg-black/30 rounded-full px-3 py-0.5 whitespace-nowrap">
         {current ? `${current.emoji} ${current.name}${current.note ? ` · ${current.note}` : ""}` : hint ?? "Tap an item to select it"}
       </div>
       <div
         className="flex gap-1.5 p-1.5 rounded-2xl pointer-events-auto"
-        style={{ background: "linear-gradient(180deg, rgba(24,24,27,0.85), rgba(0,0,0,0.85))", border: "2px solid rgba(255,255,255,0.18)" }}
+        style={{ background: "linear-gradient(180deg, rgba(24,24,27,0.35), rgba(0,0,0,0.45))", border: "2px solid rgba(255,255,255,0.15)" }}
       >
         {slots.map((s) => {
           const on = s.key === selected;
@@ -302,7 +302,7 @@ export function InventoryBar({
               style={{
                 background: on
                   ? "radial-gradient(circle at 50% 30%, rgba(253,230,138,0.45), rgba(245,158,11,0.25))"
-                  : "rgba(255,255,255,0.06)",
+                  : "rgba(255,255,255,0.04)",
                 border: on ? "2px solid #fbbf24" : s.burning ? "2px solid #f97316" : "2px solid rgba(255,255,255,0.12)",
                 boxShadow: on ? "0 0 12px rgba(251,191,36,0.6)" : "none",
                 opacity: s.dim ? 0.45 : 1,

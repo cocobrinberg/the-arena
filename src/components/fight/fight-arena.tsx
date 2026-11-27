@@ -44,6 +44,17 @@ export default function FightArena(props: Props) {
   const touch = useIsTouch();
   const [weapon, setWeapon] = useState<WeaponId>((me === 0 ? a : b).weapon);
   const pickSlotRef = useRef<(i: number) => void>(() => {});
+  const [arms, setArms] = useState<string | null>(null);
+  // Mirror what the fight says you're holding (throwing changes it).
+  useEffect(() => {
+    const id = setInterval(() => {
+      const f = ctlRef.current?.view.f[me];
+      if (!f) return;
+      setWeapon(f.weapon);
+      setArms(f.arms.join(","));
+    }, 120);
+    return () => clearInterval(id);
+  }, [me]);
   const startGhostRef = useRef<() => void>(() => {});
   const sceneRef = useRef<RemoteScene | null>(null);
   const resultSent = useRef(false);
@@ -315,7 +326,7 @@ export default function FightArena(props: Props) {
           <ActionPad
             right={{ icon: ITEMS[weapon].emoji, label: weapon === "bow" ? "Shoot" : "Weapon", tone: "red", onPress: (d) => setKey("heavy", d) }}
             left={{ icon: "👊", label: "Hit", tone: "gold", onPress: (d) => setKey("light", d) }}
-            top={{ icon: carried.includes("knives") ? "🔪" : "🪨", label: "Throw", tone: "blue", onPress: (d) => setKey("throw", d) }}
+            top={{ icon: weapon === "fists" ? "🪨" : ITEMS[weapon].emoji, label: "Throw", tone: "blue", onPress: (d) => setKey("throw", d) }}
             bottom={{
               icon: "💨", label: "Dodge", tone: "green",
               onPress: (d) => {
@@ -330,7 +341,11 @@ export default function FightArena(props: Props) {
             }}
           />
           <InventoryBar
-            slots={carried.map((w) => ({ key: w, emoji: ITEMS[w].emoji, name: ITEMS[w].name }))}
+            slots={carried.map((w) => ({
+              key: w, emoji: ITEMS[w].emoji, name: ITEMS[w].name,
+              dim: w !== "fists" && arms !== null && !arms.split(",").includes(w),
+              note: w !== "fists" && arms !== null && !arms.split(",").includes(w) ? "thrown" : undefined,
+            }))}
             selected={weapon}
             onSelect={(k) => pickSlot(carried.indexOf(k as WeaponId))}
             hint="Tap a weapon to switch"

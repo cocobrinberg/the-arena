@@ -31,9 +31,14 @@ export const NO_INPUT: FightInput = {
   sprint: false, throw: false, slot: -1,
 };
 
-// Throwing: a rock, or a blade if you carry throwing knives.
-const THROW: AttackSpec = { dmg: 0, windup: 8, active: 2, recover: 12, stamina: 16 };
-const THROW_SPEED = 12;
+// Throwing your weapon (a rock if you're bare-handed). Thrown weapons fly in
+// an arc; where they land on the body matters: a spear through the head or
+// chest kills outright.
+const THROW: AttackSpec = { dmg: 0, windup: 9, active: 2, recover: 14, stamina: 16 };
+const THROW_SPEED = 13;
+const THROW_GRAVITY = 0.18;
+const THROW_DMG: Record<ProjectileKind, number> = { arrow: 17, rock: 6, knife: 11, spear: 18, axe: 16, bow: 6 };
+export type HitZone = "head" | "chest" | "body";
 
 type AttackSpec = { dmg: number; windup: number; active: number; recover: number; stamina: number };
 type WeaponSpec = {
@@ -99,6 +104,8 @@ export type Fighter = {
   hp: number;
   stamina: number;
   weapon: WeaponId; // what they're holding right now
+  arms: WeaponId[]; // weapons still in hand (thrown ones are gone until picked up)
+  knives: number; // throwing knives left
   state: FighterState;
   timer: number;
   attack: "light" | "heavy" | "throw" | null;
@@ -111,11 +118,13 @@ export type Fighter = {
   bufferTtl: number;
 };
 
-export type ProjectileKind = "arrow" | "rock" | "knife";
-export type Projectile = { x: number; y: number; vx: number; owner: 0 | 1; dmg: number; ttl: number; kind: ProjectileKind };
+export type ProjectileKind = "arrow" | "rock" | "knife" | "spear" | "axe" | "bow";
+export type Projectile = { x: number; y: number; vx: number; vy?: number; owner: 0 | 1; dmg: number; ttl: number; kind: ProjectileKind };
+export type GroundItem = { x: number; weapon: WeaponId };
 
 export type SimEvent =
-  | { type: "hit"; who: 0 | 1; x: number; y: number; dmg: number; heavy: boolean }
+  | { type: "hit"; who: 0 | 1; x: number; y: number; dmg: number; heavy: boolean; zone?: HitZone; lethal?: boolean }
+  | { type: "pickup"; who: 0 | 1 }
   | { type: "block"; who: 0 | 1; x: number; y: number }
   | { type: "miss"; who: 0 | 1; x: number; y: number }
   | { type: "shoot"; who: 0 | 1 }
@@ -137,6 +146,7 @@ export type FightState = {
   tick: number;
   f: [Fighter, Fighter];
   projectiles: Projectile[];
+  ground: GroundItem[];
   events: SimEvent[];
   result: FightResult | null;
 };
@@ -162,6 +172,7 @@ function derived(s: FighterSetup, weapon: WeaponId = s.weapon) {
 export function createFight(a: FighterSetup, b: FighterSetup): FightState {
   const make = (setup: FighterSetup, x: number, facing: 1 | -1): Fighter => ({
     setup, x, y: 0, vx: 0, vy: 0, facing, hp: Math.max(1, setup.hp), stamina: 100, weapon: setup.weapon,
+    arms: carriedWeapons(setup), knives: 3,
     state: "idle", timer: 0, attack: null, hitDone: false, invuln: 0, fleeTimer: 0,
     hurt: 999, prev: NO_INPUT, buffer: null, bufferTtl: 0,
   });
@@ -169,6 +180,7 @@ export function createFight(a: FighterSetup, b: FighterSetup): FightState {
     tick: 0,
     f: [make(a, ARENA_W * 0.3, 1), make(b, ARENA_W * 0.7, -1)],
     projectiles: [],
+    ground: [],
     events: [],
     result: null,
   };
@@ -183,6 +195,7 @@ function damage(base: number, attacker: Fighter, target: Fighter) {
 
 function applyHit(
   state: FightState, ai: 0 | 1, base: number, heavy: boolean, fromX: number, projectile = false,
+  zone?: HitZone, lethal = false,
 ) {
   const attacker = state.f[ai];
   const ti = (1 - ai) as 0 | 1;
@@ -211,7 +224,7 @@ function applyHit(
       target.attack = null;
     }
   } else {
-    const dmg = damage(base, attacker, target);
+    const dmg = lethal ? Math.max(1, Math.ceil(target.hp)) : damage(base, attacker, target);
     target.hp -= dmg;
     target.state = "hitstun";
     target.timer = heavy ? 22 : projectile ? 14 : 12;
@@ -219,7 +232,7 @@ function applyHit(
     target.vx = dir * (heavy ? 7 : 3.5);
     if (target.y > 0 || heavy) target.vy = Math.max(target.vy, heavy ? 5 : 2);
     target.hurt = 0;
-    state.events.push({ type: "hit", who: ti, x: hx, y: hy, dmg, heavy });
+    state.events.push({ type: "hit", who: ti, x: hx, y: zone === "head" ? target.y + 104 : zone === "chest" ? target.y + 76 : hy, dmg, heavy, zone, lethal });
   }
   if (target.hp <= 0) {
     target.hp = 0;
@@ -283,11 +296,18 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
           me.timer = spec.active;
           me.hitDone = false;
           if (me.attack === "throw") {
-            const knife = (me.setup.weapons ?? [me.setup.weapon]).includes("knives");
+            // Throw what's in your hand. Knives come in a set; the rest are gone until you pick them up.
+            const w = me.weapon;
+            const kind: ProjectileKind = w === "fists" ? "rock" : w === "knives" ? "knife" : w;
             state.projectiles.push({
-              x: me.x + me.facing * 26, y: me.y + 84, vx: me.facing * THROW_SPEED,
-              owner: i, dmg: knife ? 11 : 6, ttl: 80, kind: knife ? "knife" : "rock",
+              x: me.x + me.facing * 26, y: me.y + 84, vx: me.facing * THROW_SPEED, vy: 2.2,
+              owner: i, dmg: THROW_DMG[kind], ttl: 120, kind,
             });
+            if (w === "knives") me.knives--;
+            if (w !== "fists" && (w !== "knives" || me.knives <= 0)) {
+              me.arms = me.arms.filter((a) => a !== w);
+              me.weapon = me.arms[0] ?? "fists";
+            }
             state.events.push({ type: "throw", who: i });
             me.hitDone = true;
           } else if (me.attack === "heavy" && weapon.ranged) {
@@ -342,7 +362,7 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
         // Switch to another carried weapon.
         const carried = carriedWeapons(me.setup);
         const pick = input.slot >= 0 ? carried[input.slot] ?? (input.slot === carried.length ? "fists" : undefined) : undefined;
-        if (pick && pick !== me.weapon) {
+        if (pick && pick !== me.weapon && (pick === "fists" || me.arms.includes(pick))) {
           me.weapon = pick;
           state.events.push({ type: "switch", who: i });
         }
@@ -410,6 +430,17 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
     } else {
       me.fleeTimer = 0;
     }
+    // Pick thrown weapons back up by walking over them.
+    if (!busy(me.state) && me.y <= 0) {
+      const gi = state.ground.findIndex((g) => Math.abs(g.x - me.x) < 26);
+      if (gi >= 0) {
+        const g = state.ground.splice(gi, 1)[0];
+        if (g.weapon === "knives") me.knives = Math.min(3, me.knives + 1);
+        if (!me.arms.includes(g.weapon)) me.arms = [...me.arms, g.weapon];
+        if (me.weapon === "fists") me.weapon = g.weapon;
+        state.events.push({ type: "pickup", who: i });
+      }
+    }
     me.prev = input;
   }
 
@@ -426,14 +457,29 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
   // Projectiles
   for (const p of state.projectiles) {
     p.x += p.vx;
+    if (p.vy !== undefined) {
+      p.y += p.vy;
+      p.vy -= THROW_GRAVITY;
+    }
     p.ttl--;
     const target = state.f[1 - p.owner];
     if (
-      p.ttl > 0 && Math.abs(p.x - target.x) < 22 && p.y > target.y && p.y < target.y + 110 &&
+      p.ttl > 0 && Math.abs(p.x - target.x) < 22 && p.y > target.y && p.y < target.y + 118 &&
       target.state !== "dead" && target.state !== "fled" && !state.result
     ) {
       p.ttl = 0;
-      applyHit(state, p.owner, p.dmg, false, p.x - p.vx * 3, true);
+      const rel = p.y - target.y;
+      const zone: HitZone = rel >= 90 ? "head" : rel >= 58 ? "chest" : "body";
+      const lethal = (p.kind === "spear" && zone !== "body") || (p.kind === "axe" && zone === "head");
+      const mult = zone === "head" ? 1.8 : zone === "chest" ? 1.3 : 1;
+      applyHit(state, p.owner, Math.round(p.dmg * mult), false, p.x - p.vx * 3, true, p.vy !== undefined ? zone : undefined, lethal);
+    } else if (p.y <= 0 && p.vy !== undefined) {
+      // It hit the dirt. Weapons stay there for anyone to grab.
+      p.ttl = 0;
+      if (p.kind !== "rock") {
+        const weapon: WeaponId = p.kind === "knife" ? "knives" : (p.kind as WeaponId);
+        state.ground.push({ x: Math.max(10, Math.min(ARENA_W - 10, p.x)), weapon });
+      }
     }
   }
   state.projectiles = state.projectiles.filter((p) => p.ttl > 0 && p.x > -50 && p.x < ARENA_W + 50);
@@ -448,8 +494,9 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
 // A compact snapshot for sending over the network (authority -> other player).
 export type Snapshot = {
   t: number;
-  f: [number, number, number, number, number, string, number, string | null, number, number, string][];
+  f: [number, number, number, number, number, string, number, string | null, number, number, string, string, number][];
   p: [number, number, number, string][];
+  g?: [number, string][];
   e: SimEvent[];
   r: FightResult | null;
 };
@@ -459,9 +506,10 @@ export function snapshot(state: FightState): Snapshot {
     t: state.tick,
     f: state.f.map((f) => [
       Math.round(f.x * 10) / 10, Math.round(f.y * 10) / 10, f.facing, f.hp, Math.round(f.stamina),
-      f.state, f.timer, f.attack, f.fleeTimer, f.hurt, f.weapon,
+      f.state, f.timer, f.attack, f.fleeTimer, f.hurt, f.weapon, f.arms.join(","), f.knives,
     ]) as Snapshot["f"],
     p: state.projectiles.map((p) => [Math.round(p.x), Math.round(p.y), p.vx > 0 ? 1 : -1, p.kind]),
+    g: state.ground.map((g) => [Math.round(g.x), g.weapon]),
     e: state.events,
     r: state.result,
   };
@@ -478,10 +526,13 @@ export function applySnapshot(state: FightState, s: Snapshot) {
     f.fleeTimer = v[8];
     f.hurt = v[9];
     if (v[10]) f.weapon = v[10] as WeaponId;
+    if (typeof v[11] === "string") f.arms = v[11] ? (v[11].split(",") as WeaponId[]) : [];
+    if (typeof v[12] === "number") f.knives = v[12];
   });
   state.projectiles = s.p.map(([x, y, dir, kind]) => ({
     x, y, vx: dir * 14, owner: 0, dmg: 0, ttl: 2, kind: (kind ?? "arrow") as ProjectileKind,
   }));
+  state.ground = (s.g ?? []).map(([x, weapon]) => ({ x, weapon: weapon as WeaponId }));
   state.events = s.e;
   state.result = s.r;
 }

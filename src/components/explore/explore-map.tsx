@@ -326,12 +326,11 @@ export default function ExploreMap({ game, me, tributes }: Props) {
     const p = player.current;
     if (p.dead) return;
     const item = invRef.current[selRef.current];
-    if (!item) {
-      toast("Select something in your inventory to throw it.", "info");
+    if (!item || !isWeapon(item)) {
+      toast("Select a weapon in your inventory to throw it.", "info");
       return;
     }
     if (!removeFromInv(item)) return;
-    if (item === "cloak") report.current.cloak = false;
     report.current.lost.push(item);
     markDirty();
     sfx.swing(true);
@@ -528,7 +527,7 @@ export default function ExploreMap({ game, me, tributes }: Props) {
         if (isWeapon(d.item)) {
           for (const [id, pos] of othersPos.current) {
             if (dist(pos.x, pos.y, d.x, d.y) < 34) {
-              hitTribute(id, `hurled your ${ITEMS[d.item].name.toLowerCase()} at`);
+              hitTribute(id, d.item === "spear" ? "speared" : `hurled your ${ITEMS[d.item].name.toLowerCase()} at`);
               d.tx = d.x;
               d.ty = d.y;
               d.t = 1;
@@ -1206,7 +1205,7 @@ export default function ExploreMap({ game, me, tributes }: Props) {
               onPress: (d) => d && doUse(),
             }}
             left={{ icon: "👊", label: "Hit", tone: "gold", onPress: (d) => d && doHit() }}
-            top={{ icon: "🎯", label: "Throw", tone: "blue", onPress: (d) => d && doThrow(), disabled: !selected }}
+            top={{ icon: selected && isWeapon(selected) ? ITEMS[selected].emoji : "🎯", label: "Throw", tone: "blue", onPress: (d) => d && doThrow(), disabled: !selected || !isWeapon(selected) }}
             bottom={{ icon: "⤴️", label: "Jump", tone: "green", onPress: (d) => d && doJump() }}
           />
         </div>
