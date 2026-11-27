@@ -43,13 +43,13 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
   },
   knives: {
     name: "Knives", reach: 54,
-    light: { dmg: 6, windup: 5, active: 3, recover: 10, stamina: 8 },
+    light: { dmg: 6, windup: 5, active: 3, recover: 9, stamina: 7 },
     heavy: { dmg: 12, windup: 12, active: 4, recover: 16, stamina: 18 },
   },
   spear: {
     name: "Spear", reach: 112,
-    light: { dmg: 8, windup: 8, active: 5, recover: 12, stamina: 8 },
-    heavy: { dmg: 17, windup: 18, active: 6, recover: 20, stamina: 22 },
+    light: { dmg: 7, windup: 9, active: 5, recover: 14, stamina: 9 },
+    heavy: { dmg: 16, windup: 19, active: 6, recover: 22, stamina: 22 },
   },
   axe: {
     name: "Axe", reach: 68,
@@ -96,6 +96,8 @@ export type Fighter = {
   fleeTimer: number;
   hurt: number; // ticks since last hit, for flashing
   prev: FightInput;
+  buffer: "light" | "heavy" | "dodge" | null; // pressed while busy, fires when free
+  bufferTtl: number;
 };
 
 export type Projectile = { x: number; y: number; vx: number; owner: 0 | 1; dmg: number; ttl: number };
@@ -142,7 +144,7 @@ export function createFight(a: FighterSetup, b: FighterSetup): FightState {
   const make = (setup: FighterSetup, x: number, facing: 1 | -1): Fighter => ({
     setup, x, y: 0, vx: 0, vy: 0, facing, hp: Math.max(1, setup.hp), stamina: 100,
     state: "idle", timer: 0, attack: null, hitDone: false, invuln: 0, fleeTimer: 0,
-    hurt: 999, prev: NO_INPUT,
+    hurt: 999, prev: NO_INPUT, buffer: null, bufferTtl: 0,
   });
   return {
     tick: 0,
@@ -220,13 +222,32 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
     const me = state.f[i];
     const other = state.f[1 - i];
     const input = inputs[i];
-    const pressed = (k: keyof FightInput) => input[k] && !me.prev[k];
+    const rawPressed = (k: keyof FightInput) => input[k] && !me.prev[k];
     const d = derived(me.setup);
     const weapon = WEAPONS[me.setup.weapon];
     const grounded = me.y <= 0;
     me.hurt++;
 
     if (me.state === "dead" || me.state === "fled") continue;
+
+    // Input buffer: an attack or dodge pressed while busy fires as soon as you're free.
+    if (me.bufferTtl > 0) me.bufferTtl--;
+    else me.buffer = null;
+    for (const k of ["light", "heavy", "dodge"] as const) {
+      if (rawPressed(k) && busy(me.state)) {
+        me.buffer = k;
+        me.bufferTtl = 12;
+      }
+    }
+    const pressed = (k: keyof FightInput) => {
+      if (rawPressed(k)) return true;
+      if (!busy(me.state) && me.buffer === k) {
+        me.buffer = null;
+        me.bufferTtl = 0;
+        return true;
+      }
+      return false;
+    };
     if (me.invuln > 0) me.invuln--;
     me.stamina = Math.min(100, me.stamina + (me.state === "block" ? d.regen * 0.4 : d.regen));
 
@@ -291,15 +312,19 @@ export function step(state: FightState, inputs: [FightInput, FightInput]): Fight
         }
 
         if (me.state !== "block") {
-          if (pressed("dodge") && grounded && me.stamina >= 20) {
+          const wantDodge = pressed("dodge");
+          const wantHeavy = !wantDodge && pressed("heavy");
+          const wantLight = !wantDodge && !wantHeavy && pressed("light");
+          const attack = wantHeavy ? "heavy" : wantLight ? "light" : null;
+          if (wantDodge && grounded && me.stamina >= 20) {
             me.state = "dodge";
             me.timer = 18;
             me.invuln = 14;
             me.stamina -= 20;
             me.vx = (move || -me.facing) * 9;
-          } else if ((pressed("light") || pressed("heavy")) && me.stamina >= weapon[pressed("heavy") ? "heavy" : "light"].stamina) {
-            me.attack = pressed("heavy") ? "heavy" : "light";
-            const spec = weapon[me.attack];
+          } else if (attack && me.stamina >= weapon[attack].stamina) {
+            me.attack = attack;
+            const spec = weapon[attack];
             me.stamina -= spec.stamina;
             me.state = "windup";
             me.timer = Math.max(2, Math.round(spec.windup * d.windupMult));

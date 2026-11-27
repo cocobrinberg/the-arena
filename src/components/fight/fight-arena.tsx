@@ -264,17 +264,17 @@ export default function FightArena(props: Props) {
       </div>
 
       {/* Touch controls */}
-      <div className="w-full max-w-5xl flex justify-between gap-4 select-none touch-none sm:hidden">
-        <div className="flex gap-2">
+      <div className="w-full max-w-5xl flex justify-between items-end gap-3 select-none touch-none sm:hidden px-1">
+        <div className="grid grid-cols-2 gap-2">
+          <PadButton label="⤒" className="col-span-2 justify-self-center" onPress={(d) => setKey("jump", d)} />
           <PadButton label="◀" onPress={(d) => setKey("left", d)} />
           <PadButton label="▶" onPress={(d) => setKey("right", d)} />
-          <PadButton label="⤒" onPress={(d) => setKey("jump", d)} />
         </div>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 gap-2">
           <PadButton label="Dodge" small onPress={(d) => setKey("dodge", d)} />
           <PadButton label="Block" small onPress={(d) => setKey("block", d)} />
           <PadButton label="Hit" accent onPress={(d) => setKey("light", d)} />
-          <PadButton label="Heavy" accent onPress={(d) => setKey("heavy", d)} />
+          <PadButton label="Heavy" accent small onPress={(d) => setKey("heavy", d)} />
         </div>
       </div>
       <p className="hidden sm:block text-xs text-gray-500 text-center">
@@ -289,7 +289,9 @@ function Kbd({ children }: { children: React.ReactNode }) {
   return <kbd className="px-1.5 py-0.5 mx-0.5 rounded bg-zinc-800 border border-zinc-700 text-gray-300">{children}</kbd>;
 }
 
-function PadButton({ label, onPress, accent, small }: { label: string; onPress: (down: boolean) => void; accent?: boolean; small?: boolean }) {
+function PadButton({
+  label, onPress, accent, small, className = "",
+}: { label: string; onPress: (down: boolean) => void; accent?: boolean; small?: boolean; className?: string }) {
   return (
     <button
       onPointerDown={(e) => {
@@ -300,7 +302,7 @@ function PadButton({ label, onPress, accent, small }: { label: string; onPress: 
       onPointerUp={() => onPress(false)}
       onPointerCancel={() => onPress(false)}
       onContextMenu={(e) => e.preventDefault()}
-      className={`${small ? "w-14 text-xs" : "w-14 text-xl"} h-14 rounded-full font-bold active:scale-95 ${
+      className={`${className} ${small ? "text-xs" : "text-xl"} w-14 h-14 rounded-full font-bold active:scale-95 ${
         accent ? "bg-amber-600 active:bg-amber-500" : "bg-zinc-800 active:bg-zinc-700 border border-zinc-600"
       }`}
     >

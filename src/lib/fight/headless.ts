@@ -6,7 +6,8 @@ import { createFightAI } from "./ai";
 import { createFight, MAX_TICKS, step, type FighterSetup, type FightResult } from "./sim";
 
 export function aiLevel(s: Pick<FighterSetup, "strength" | "speed" | "survival">) {
-  return Math.min(1, (s.strength + s.speed + s.survival - 3) / 12 + 0.15);
+  // Average tributes (9 points) fight at about 0.5: beatable, not a pushover.
+  return Math.min(0.85, ((s.strength + s.speed + s.survival - 3) / 12) * 0.7 + 0.15);
 }
 
 export function simulateFight(

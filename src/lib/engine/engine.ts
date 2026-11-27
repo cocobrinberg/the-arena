@@ -200,8 +200,10 @@ function botChoice(t: Tribute, choices: Choice[], rng: Rng): Choice {
   );
 }
 
-function defaultChoice(choices: Choice[]): Choice {
-  return choices.find((c) => c.tag === "cautious") ?? choices[0];
+// A player who didn't choose in time gets a random option, so sitting
+// out is never a winning strategy.
+function defaultChoice(choices: Choice[], rng: Rng): Choice {
+  return rng.pick(choices);
 }
 
 // ====================================================================
@@ -282,7 +284,7 @@ export function fighterSetup(t: Tribute): FighterSetup {
   };
 }
 
-const BOLDNESS: Record<Personality, number> = { hunter: 0.95, survivor: 0.35, schemer: 0.6 };
+const BOLDNESS: Record<Personality, number> = { hunter: 0.8, survivor: 0.35, schemer: 0.6 };
 
 const KILL_VERBS: Record<WeaponId, string[]> = {
   fists: ["beat", "strangled", "overpowered"],
@@ -318,6 +320,9 @@ export function applyFightResult(
     const verb = rng.pick(KILL_VERBS[fightingWeapon(w)]);
     deaths.kill(l, w.name, w);
     w.kills++;
+    // Victory steadies you: adrenaline and the loser's food.
+    w.health = clamp(w.health + 20, 0, 100);
+    w.hunger = clamp(w.hunger - 25, 0, 100);
     // Loot: take weapons you don't have, plus one supply.
     for (const item of l.inventory) {
       if (w.inventory.length >= MAX_ITEMS) break;
@@ -384,7 +389,7 @@ export function resolvePhase(
     const picked = picks.get(t.id);
     const choice = t.is_bot
       ? botChoice(t, options, rng)
-      : options.find((c) => c.id === picked) ?? defaultChoice(options);
+      : options.find((c) => c.id === picked) ?? defaultChoice(options, rng);
 
     let outcome = choice.success;
     let prefix = "";
@@ -410,6 +415,8 @@ export function resolvePhase(
       notes.push(`${outcome.hp > 0 ? "+" : ""}${outcome.hp} health`);
     }
     if (outcome.hunger) t.hunger = clamp(t.hunger + outcome.hunger, 0, 100);
+    // Hiding means not foraging.
+    if (choice.tag === "cautious" && !outcome.hunger && !outcome.use) t.hunger = clamp(t.hunger + 10, 0, 100);
     if (outcome.move) {
       const from = (t.location ?? "cornucopia") as Zone;
       const safe = zones.filter((z) => z !== from && !game.arena_event?.zones.includes(z));
@@ -446,13 +453,19 @@ export function resolvePhase(
     }
     if (t.hunger >= 90) t.health -= 12;
     else if (t.hunger >= 70) t.health -= 6;
+    // Sudden death: from day 7 the arena collapses, so every game ends.
+    if (game.day >= 7) {
+      const crush = 8 * (game.day - 6);
+      t.health -= crush;
+      t.last_outcome = `${t.last_outcome ?? ""} The arena is collapsing around you (-${crush} health).`;
+    }
     if (game.closed_zones.includes(t.location as Zone)) {
       t.health -= 25;
       t.location = rng.pick(zones);
       t.last_outcome = `${t.last_outcome ?? ""} The closing walls caught you before you escaped (-25 health).`;
     }
     if (t.health <= 0) {
-      deaths.kill(t, t.hunger >= 70 ? "starvation" : "their wounds");
+      deaths.kill(t, game.day >= 7 ? "the collapsing arena" : t.hunger >= 70 ? "starvation" : "their wounds");
     }
   }
 
@@ -483,7 +496,9 @@ export function resolvePhase(
   const maxFights = finale
     ? Math.floor(living.length / 2)
     : Math.max(1, Math.ceil(living.length / (bloodbath ? 2.5 : 3)));
-  const exposure = (t: Tribute) => intents.get(t.id)?.exposure ?? 0.5;
+  // Hiding spots run out as the days pass: nobody stays hidden forever.
+  const exposureFloor = Math.min(0.6, 0.1 * (game.day - 1));
+  const exposure = (t: Tribute) => Math.max(exposureFloor, intents.get(t.id)?.exposure ?? 0.5);
   const engage = (a: Tribute, b: Tribute) => {
     pairs.push([a, b]);
     engaged.add(a.id);
@@ -512,6 +527,10 @@ export function resolvePhase(
     if (found) {
       if (target.location !== h.location) h.location = target.location;
       engage(h, target);
+    } else if (seek >= 0.5 && rng.chance(0.45)) {
+      const item = gainItem(h, rng.chance(0.3) ? "weapon" : "supply", rng);
+      h.hunger = clamp(h.hunger - 15, 0, 100);
+      h.last_outcome = `${h.last_outcome ?? ""} You found no one, but you found their abandoned camp${item ? ` (+ ${ITEMS[item].emoji} ${ITEMS[item].name})` : ""}.`;
     } else if (seek >= 0.8) {
       h.last_outcome = (h.last_outcome ?? "") + " You searched for hours but found no one.";
     }
@@ -654,6 +673,9 @@ export function advancePhase(game: Game, tributes: Tribute[], seed: number): Nex
 
   if (isFinale(nextGame, living.length) && !isFinale(game, living.length)) {
     events.push({ kind: "arena", text: "The finale has begun. All roads lead to the Cornucopia.", tribute_ids: [] });
+  }
+  if (nextGame.day >= 7 && next.phase === "day" && game.phase === "night") {
+    events.push({ kind: "arena", text: "The arena itself is collapsing. Every hour now costs blood.", tribute_ids: [] });
   }
 
   dealScenes(nextGame, tributes, rng);

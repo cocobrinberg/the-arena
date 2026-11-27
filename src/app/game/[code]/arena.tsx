@@ -15,7 +15,7 @@ import type { ReadyRoom } from "./room";
 
 const FightArena = dynamic(() => import("@/components/fight/fight-arena"), { ssr: false });
 
-const BOLDNESS: Record<Personality, number> = { hunter: 0.95, survivor: 0.35, schemer: 0.6 };
+const BOLDNESS: Record<Personality, number> = { hunter: 0.8, survivor: 0.35, schemer: 0.6 };
 
 const PHASE_STYLE = {
   bloodbath: { bg: "from-red-950/70", accent: "text-red-400" },
@@ -303,10 +303,12 @@ function FightPrompt({
   const opp = byId.get(side === 0 ? fight.b_id : fight.a_id);
   const a = byId.get(fight.a_id);
   const b = byId.get(fight.b_id);
-  if (!opp || !a || !b) return null;
-
-  const setupA = { ...fighterSetup(a), hp: fight.a_start_hp };
-  const setupB = { ...fighterSetup(b), hp: fight.b_start_hp };
+  // Freeze both fighters as they were when the fight began (loot changes hands after).
+  const [setups] = useState(() =>
+    a && b ? [{ ...fighterSetup(a), hp: fight.a_start_hp }, { ...fighterSetup(b), hp: fight.b_start_hp }] as const : null,
+  );
+  if (!opp || !a || !b || !setups) return null;
+  const [setupA, setupB] = setups;
   const mode = opp.is_bot ? "bot" : "pvp";
 
   if (open) {
@@ -478,15 +480,20 @@ function HostBar({ room }: { room: ReadyRoom }) {
 
   // Auto-play: great for all-bot games or keeping things moving.
   const stateKey = `${game.day}:${game.phase}:${game.phase_state}:${allChosen}:${pending.length}`;
+  const humanFights = pending.some((f) => !tributes.find((t) => t.id === f.a_id)?.is_bot);
   useEffect(() => {
     if (!autoplay || busy) return;
-    const delay = game.phase_state === "recap" ? 5000 : 2500;
+    // Give players time to choose (45s) and to fight (90s) before the computer steps in.
+    const delay =
+      game.phase_state === "recap" ? 5000
+        : game.phase_state === "choosing" ? (allChosen ? 2500 : 45000)
+        : game.phase_state === "fighting" ? (humanFights ? 90000 : 2500)
+        : null;
+    if (delay === null) return;
     const id = setTimeout(() => {
-      if (game.phase_state === "choosing" && allChosen) void run(() => resolveRound(game.id));
+      if (game.phase_state === "choosing") void run(() => resolveRound(game.id));
       else if (game.phase_state === "recap") void run(() => nextRound(game.id));
-      else if (game.phase_state === "fighting" && pending.every((f) => tributes.find((t) => t.id === f.a_id)?.is_bot)) {
-        void run(() => forceResolveFights(game.id));
-      }
+      else if (game.phase_state === "fighting") void run(() => forceResolveFights(game.id));
     }, delay);
     return () => clearTimeout(id);
     // stateKey captures everything that matters for when to act.
@@ -525,7 +532,10 @@ function HostBar({ room }: { room: ReadyRoom }) {
         {game.phase_state === "recap" && (
           <Button disabled={busy} onClick={() => run(() => nextRound(game.id))}>{nextLabel} →</Button>
         )}
-        <label className="flex items-center gap-2 text-sm text-gray-400 ml-auto cursor-pointer">
+        <label
+          className="flex items-center gap-2 text-sm text-gray-400 ml-auto cursor-pointer"
+          title="Moves the game along by itself: waits up to 45s for choices and 90s for player fights."
+        >
           <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.target.checked)} className="accent-amber-500" />
           Auto-play
         </label>
