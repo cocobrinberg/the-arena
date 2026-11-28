@@ -74,10 +74,13 @@ export class Reaping3D {
   private crowdDistrict = -1;
   private slip: THREE.Mesh;
   private last = performance.now();
+  private salute = 0;
+  private clock = 0;
 
   constructor(canvas: HTMLCanvasElement, tributes: Tribute[]) {
     this.renderer = makeRenderer(canvas);
-    addLighting(this.scene, "day", 30);
+    addLighting(this.scene, "overcast", 30);
+    this.scene.fog = new THREE.Fog(0xb9bcbb, 35, 120);
     this.buildSquare();
 
     this.escort = new Human("#d6338a", 1.75, "escort", {
@@ -303,13 +306,22 @@ export class Reaping3D {
   private fillCrowd(district: number) {
     for (const c of this.crowd) c.h.dispose();
     this.crowd = [];
-    // Sunday best in worn, muted colours, with a hint of the district's
-    const greys = ["#7a7266", "#5d6470", "#8a7f6a", "#6b5a4a", "#9a9488", "#4f5a52"];
+    // Their best clothes, washed pale: whites, creams, faded blues and greys.
+    // Girls stand in the pens on the left, boys on the right, youngest at the front.
+    const pale = ["#e9e4d8", "#d9d2c2", "#c9d3dc", "#b8bfc4", "#e2dccb", "#a9b3ba", "#cfc6b4", "#f1efe8"];
+    const pants = ["#3b3a36", "#4a4f55", "#5a5246", "#2f3238"];
     for (let row = 0; row < ROWS; row++)
       for (let col = 0; col < COLS; col++) {
-        const base = new THREE.Color(greys[(col * 5 + row * 3 + district) % greys.length]);
-        const tint = "#" + base.lerp(new THREE.Color(DISTRICT_COLORS[(district - 1) % 12]), 0.25 + ((col + row) % 3) * 0.1).getHexString();
-        const h = new Human(tint,1.6 + ((col * 7 + row * 3) % 5) * 0.04, `d${district}:${col}:${row}`);
+        const girl = col < COLS / 2;
+        const k = col * 5 + row * 3 + district;
+        const shirt = pale[k % pale.length];
+        const h = new Human(shirt, 1.5 + row * 0.04 + (k % 3) * 0.03, `d${district}:${col}:${row}`, {
+          shirt,
+          pants: girl ? shirt : pants[k % pants.length], // dresses read as one colour
+          sleeves: k % 3 !== 0,
+          hairStyle: girl ? [1, 2, 4, 1, 5][k % 5] : [0, 3, 0, 5][k % 4],
+          build: girl ? 0.9 : 1.02,
+        });
         h.ring.visible = false;
         const p = spot(col, row);
         const j = hash(`${district}${col}${row}`);
@@ -430,7 +442,10 @@ export class Reaping3D {
       }
       h.update(dt);
     }
-    for (const c of this.crowd) c.h.update(dt);
+    // the silent salute, once a district's names are all read, and at the end
+    const namesDone = !!slot && t >= slot.reveal + slot.perName * slot.tributeIds.length + 400 && !v.volunteerOpen;
+    this.salute += ((v.done || namesDone ? 1 : 0) - this.salute) * Math.min(1, dt * 2.5);
+    for (const c of this.crowd) c.h.update(dt, { salute: (c.col * 3 + c.row) % 4 ? this.salute : 0 });
     void onStage;
 
     // camera: wide over the crowd, then on the stage, following whoever walks up
@@ -452,7 +467,8 @@ export class Reaping3D {
     const k = 1 - Math.pow(0.15, dt);
     this.camPos.lerp(wantPos, k);
     this.camLook.lerp(wantLook, k);
-    this.camera.position.copy(this.camPos);
+    this.clock += dt;
+    this.camera.position.copy(this.camPos).add(new THREE.Vector3(Math.sin(this.clock * 0.7) * 0.06, Math.sin(this.clock * 1.1) * 0.04, 0));
     this.camera.lookAt(this.camLook);
     this.renderer.render(this.scene, this.camera);
   }

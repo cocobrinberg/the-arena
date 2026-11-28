@@ -3,7 +3,7 @@
 // the district's tributes standing in it, waving. Browser only. Metres.
 
 import * as THREE from "three";
-import { Human, addLighting, makeRenderer } from "@/lib/three/kit";
+import { Human, addLighting, glowMat, makeRenderer } from "@/lib/three/kit";
 import { DISTRICT_COLORS, type Tribute } from "@/lib/game";
 import { FINISH_S, LANE_MAX, LAP, RADIUS, STRAIGHT, raceAt, trackPoint, type Race } from "@/lib/parade/race";
 
@@ -64,6 +64,8 @@ export class Race3D {
   private camLook = new THREE.Vector3();
   private lastT = 0;
   private lastNow = performance.now();
+  private flames: THREE.Group[] = [];
+  private clock = 0;
 
   constructor(canvas: HTMLCanvasElement, private race: Race, tributes: Tribute[]) {
     this.renderer = makeRenderer(canvas);
@@ -105,7 +107,7 @@ export class Race3D {
       pole.position.set(0, 0.9, 1.9);
       root.add(pole);
       const horses = [0.55, -0.55].map((x, k) => {
-        const h = new Horse(coats[(i * 2 + k) % coats.length]);
+        const h = new Horse(d === 12 ? "#121212" : coats[(i * 2 + k) % coats.length]);
         h.root.position.set(x, 0, 3.4);
         root.add(h.root);
         return h;
@@ -113,8 +115,22 @@ export class Race3D {
       const team = tributes.filter((t) => t.district === d).slice(0, 4);
       const riders = team.map((t, k) => {
         // parade costumes: head to toe in the district's colour
-        const h = new Human(color, 1.72, t.id, { shirt: color, pants: color, sleeves: true, shoes: "#d4a017" });
+        // District 12 rides in black, their capes trailing flames
+        const fire = d === 12;
+        const suit = fire ? "#141210" : color;
+        const h = new Human(color, 1.72, t.id, { shirt: suit, pants: suit, sleeves: true, shoes: fire ? "#141210" : "#d4a017" });
         h.ring.visible = false;
+        if (fire) {
+          const flames = new THREE.Group();
+          for (let f = 0; f < 7; f++) {
+            const sp = new THREE.Sprite(glowMat("flame", "rgba(255,220,120,1)", "rgba(255,60,0,0)"));
+            sp.position.set((f % 3 - 1) * 0.18, 0.9 + f * 0.13, -0.25 - (f % 2) * 0.15);
+            sp.scale.setScalar(0.55 + (f % 3) * 0.15);
+            flames.add(sp);
+          }
+          h.root.add(flames);
+          this.flames.push(flames);
+        }
         const cols = Math.min(2, team.length);
         h.root.position.set(cols === 1 ? 0 : k % 2 === 0 ? -0.42 : 0.42, 0.46, -0.1 - Math.floor(k / 2) * 0.55);
         root.add(h.root);
@@ -199,6 +215,24 @@ export class Race3D {
     }
     people.count = heads.count = n;
     s.add(people, heads);
+    // the Capitol beyond the stands: pale towers, glass and gold spires
+    const towerMats = ["#dfe6ec", "#c9d4de", "#eef1f4", "#b7c3cf"].map((c) => std(c, 0.25, 0.4));
+    const spire = std("#d4a017", 0.3, 0.9);
+    for (let i = 0; i < 70; i++) {
+      const a = (i / 70) * Math.PI * 2 + Math.sin(i * 3.1) * 0.03;
+      const dist = 150 + ((i * 37) % 60);
+      const hgt = 40 + ((i * 53) % 90);
+      const w = 10 + ((i * 17) % 14);
+      const tower = new THREE.Mesh(i % 3 ? new THREE.BoxGeometry(w, hgt, w) : new THREE.CylinderGeometry(w * 0.4, w * 0.6, hgt, 8), towerMats[i % 4]);
+      tower.position.set(Math.cos(a) * dist * 1.4, hgt / 2, Math.sin(a) * dist);
+      s.add(tower);
+      if (i % 4 === 0) {
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(w * 0.35, 25, 6), spire);
+        tip.position.set(tower.position.x, hgt + 12, tower.position.z);
+        s.add(tip);
+      }
+    }
+
     // finish arch
     const fin = trackPoint(FINISH_S, 0);
     const gold = std("#d4a017", 0.3, 0.9);
@@ -253,6 +287,13 @@ export class Race3D {
       ch.riders.forEach((r, k) => r.update(dt, { wave: k % 2 === 0 || speed < 2 ? 0.9 : 0 }));
     });
     this.lastT = t;
+    this.clock += dt;
+    for (const g of this.flames)
+      g.children.forEach((sp, k) => {
+        const f = 1 + Math.sin(this.clock * 14 + k * 1.7) * 0.25;
+        sp.scale.setScalar((0.55 + (k % 3) * 0.15) * f);
+        sp.position.z = -0.25 - (k % 2) * 0.15 - Math.sin(this.clock * 9 + k) * 0.06;
+      });
 
     const f = pos[Math.max(0, follow)];
     const tp = trackPoint(f.s, f.o);

@@ -30,8 +30,8 @@ export function makeRenderer(canvas: HTMLCanvasElement, alpha = false) {
 }
 
 // Sky gradient + sun + soft fill, tuned per time of day.
-export function addLighting(scene: THREE.Scene, mode: "day" | "night" | "dusk", shadowSize: number) {
-  const sky = { day: ["#5d9ad6", "#cfe3f2"], night: ["#050914", "#1a2747"], dusk: ["#c9692c", "#f5c27a"] }[mode];
+export function addLighting(scene: THREE.Scene, mode: "day" | "night" | "dusk" | "overcast", shadowSize: number) {
+  const sky = { day: ["#5d9ad6", "#cfe3f2"], night: ["#050914", "#1a2747"], dusk: ["#c9692c", "#f5c27a"], overcast: ["#7d848a", "#c4c6c4"] }[mode];
   const cv = document.createElement("canvas");
   cv.width = 2;
   cv.height = 256;
@@ -53,8 +53,8 @@ export function addLighting(scene: THREE.Scene, mode: "day" | "night" | "dusk", 
   );
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(
-    mode === "night" ? 0x9fb4ff : mode === "dusk" ? 0xffc68a : 0xfff2dc,
-    mode === "night" ? 0.6 : 2.6,
+    mode === "night" ? 0x9fb4ff : mode === "dusk" ? 0xffc68a : mode === "overcast" ? 0xe6ecf0 : 0xfff2dc,
+    mode === "night" ? 0.6 : mode === "overcast" ? 1.3 : 2.6,
   );
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
@@ -146,6 +146,7 @@ export type PoseOpts = {
   wave?: number; // 0..1 right hand raised and waving
   reach?: number; // 0..1 right hand reaching forward and down (into a bowl)
   raise?: number; // 0..1 right hand straight up (volunteering)
+  salute?: number; // 0..1 the silent salute: left hand raised high, three fingers up
 };
 
 export class Human {
@@ -342,6 +343,12 @@ export class Human {
     if (opts.raise) {
       armR.rotation.set(-2.9 * opts.raise, 0, -0.07);
       elR.rotation.set(-0.1, 0, 0);
+    }
+    if (opts.salute) {
+      const k = opts.salute;
+      armL.rotation.set(-2.7 * k, 0, 0.07 - 0.25 * k);
+      elL.rotation.set(-0.05, 0, 0);
+      this.head.rotation.x -= 0.1 * k;
     }
     if (opts.reach) {
       armR.rotation.set(-1.1 * opts.reach, 0, -0.07 + 0.2 * opts.reach);
