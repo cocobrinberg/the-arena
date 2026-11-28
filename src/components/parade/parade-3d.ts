@@ -626,6 +626,7 @@ export class Parade3D {
     let want: THREE.Vector3;
     let look: THREE.Vector3;
     let shot: string;
+    let fov = 42;
     if (t < 0.5) {
       shot = "doors";
       want = new THREE.Vector3(-AVENUE + 32, 9, 16);
@@ -656,12 +657,24 @@ export class Parade3D {
         want = new THREE.Vector3(c.x - c.dx * 4 + inX * 6.5, 5, c.z - c.dz * 4 + inZ * 6.5);
         look = new THREE.Vector3(c.x + c.dx * 3, 1.8, c.z + c.dz * 3);
       } else {
-        // a long-lens tracking shot, easing round from the front quarter
-        shot = "feature" + idx;
         const k = Math.min(1, Math.max(0, (t - 1 - idx * p.featureEvery) / p.featureEvery));
-        const ahead = 6.5 - k * 2.5;
-        want = new THREE.Vector3(c.x + c.dx * ahead + inX * 5.5, 3.1 + k * 0.4, c.z + c.dz * ahead + inZ * 5.5);
-        look = new THREE.Vector3(c.x + c.dx * 0.3, 2.0, c.z + c.dz * 0.3);
+        if (k < 0.55) {
+          // open on a close-up of the riders' costumes, slowly pushing in
+          shot = "close" + idx;
+          fov = 30;
+          const push = k / 0.55;
+          const ahead = 3.1 - push * 0.4;
+          const side = 1.9 - push * 0.3;
+          want = new THREE.Vector3(c.x + c.dx * ahead + inX * side, 2.3, c.z + c.dz * ahead + inZ * side);
+          look = new THREE.Vector3(c.x - c.dx * 0.1, 1.9, c.z - c.dz * 0.1);
+        } else {
+          // then cut wide: a long-lens tracking shot of the whole chariot
+          shot = "feature" + idx;
+          const w = (k - 0.55) / 0.45;
+          const ahead = 6.5 - w * 2.5;
+          want = new THREE.Vector3(c.x + c.dx * ahead + inX * 5.5, 3.1 + w * 0.4, c.z + c.dz * ahead + inZ * 5.5);
+          look = new THREE.Vector3(c.x + c.dx * 0.3, 2.0, c.z + c.dz * 0.3);
+        }
       }
     }
     // the broadcast cuts between shots; following a chariot glides
@@ -673,6 +686,10 @@ export class Parade3D {
     const k = 1 - Math.pow(shot === "follow" ? 0.05 : 0.0005, dt);
     this.camPos.lerp(want, k);
     this.camLook.lerp(look, k);
+    if (this.camera.fov !== fov) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
 
