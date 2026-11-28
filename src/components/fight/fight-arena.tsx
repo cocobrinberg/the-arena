@@ -92,6 +92,7 @@ export default function FightArena(props: Props) {
       remote: new InputSource(),
       ai: null,
       backdrop,
+      spectator: watching,
     };
     ctlRef.current = ctl;
 

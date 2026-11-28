@@ -30,6 +30,7 @@ export type FightController = {
   remote: InputSource;
   ai: FightAI | null; // controls the side that isn't me, if any
   backdrop: Backdrop;
+  spectator?: boolean; // just watching: no "YOU" marker
   onSnapshotDue?: (events: SimEvent[]) => void; // authority: send state now
   onEnd?: () => void;
 };
@@ -84,7 +85,7 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
       this.sub = this.add.text(VIEW_W / 2, VIEW_H / 2 + 20, "", {
         ...font, fontSize: "22px", color: "#ffffff", stroke: "#000000", strokeThickness: 5,
       }).setOrigin(0.5).setDepth(10);
-      this.youTag = this.add.text(0, 0, "YOU", { ...font, fontSize: "13px", color: "#fbbf24" }).setOrigin(0.5).setDepth(6);
+      this.youTag = this.add.text(0, 0, "YOU", { ...font, fontSize: "13px", color: "#fbbf24" }).setOrigin(0.5).setDepth(6).setVisible(!ctl.spectator);
     }
 
     private drawBackdrop() {
@@ -342,7 +343,7 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
         g.fillRect(sx - w / 2, gy - 150, (w * f.fleeTimer) / FLEE_TICKS, 8);
       }
 
-      if (i === ctl.me) {
+      if (i === ctl.me && !ctl.spectator) {
         this.youTag.setPosition(sx, gy - 140 + (f.fleeTimer > 0 ? -16 : 0));
         g.fillStyle(0xfbbf24, 1);
         g.fillTriangle(sx - 6, gy - 130, sx + 6, gy - 130, sx, gy - 122);
