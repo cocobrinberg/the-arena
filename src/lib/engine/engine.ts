@@ -3,7 +3,7 @@
 // database, so it can be tested on its own.
 
 import {
-  DISTRICT_COLORS, DISTRICTS, ITEMS, POISON_DAMAGE, ZONES, fightingWeapon,
+  DISTRICT_COLORS, DISTRICTS, ITEMS, MAX_PLAYERS_PER_DISTRICT, POISON_DAMAGE, ZONES, fightingWeapon,
   type ArenaEvent, type Game, type GameEntry, type GameEvent, type ItemId,
   type Personality, type ReapingSlot, type SceneView, type Skill, type Tribute,
   type WeaponId, type Zone,
@@ -37,6 +37,7 @@ export type ReapingPlan = {
   schedule: Omit<ReapingSlot, "tributeIds">[];
   slotsByDistrict: Map<number, number[]>; // district -> indexes into tributes
   total: number;
+  entries: GameEntry[]; // the players who made it in, with the districts they were sent to
 };
 
 export function randomStats(rng: Rng) {
@@ -52,9 +53,20 @@ export function randomStats(rng: Rng) {
   return { strength: s[0], speed: s[1], survival: s[2] };
 }
 
-export function planReaping(game: Game, entries: GameEntry[], rng: Rng): ReapingPlan {
+// Spread the players across the districts, at most MAX_PLAYERS_PER_DISTRICT each.
+export function assignDistricts(entries: GameEntry[], perDistrict: number, rng: Rng): GameEntry[] {
+  const cap = Math.min(MAX_PLAYERS_PER_DISTRICT, perDistrict);
+  const players = rng.shuffle(entries).slice(0, cap * DISTRICTS.length);
+  // One player per district first, then a second; each pass in a fresh random order.
+  const order: number[] = [];
+  for (let pass = 0; pass < cap; pass++) order.push(...rng.shuffle(DISTRICTS));
+  return players.map((e, i) => ({ ...e, district: order[i] }));
+}
+
+export function planReaping(game: Game, allEntries: GameEntry[], rng: Rng): ReapingPlan {
   const perDistrict = game.per_district;
-  const usedNames = new Set(entries.map((e) => e.display_name.toLowerCase()));
+  const entries = assignDistricts(allEntries, perDistrict, rng);
+  const usedNames = new Set(allEntries.map((e) => e.display_name.toLowerCase()));
   const botNames = rng.shuffle(BOT_NAMES).filter((n) => !usedNames.has(n.toLowerCase()));
   let botIndex = 0;
 
@@ -112,7 +124,7 @@ export function planReaping(game: Game, entries: GameEntry[], rng: Rng): Reaping
     schedule.push({ district, start: clock, reveal, perName, volunteerUntil, end });
     clock = end;
   }
-  return { tributes, schedule, slotsByDistrict, total: clock + 2000 };
+  return { tributes, schedule, slotsByDistrict, total: clock + 2000, entries };
 }
 
 // ====================================================================

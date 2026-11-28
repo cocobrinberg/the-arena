@@ -5,8 +5,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { beginReaping } from "@/lib/server/actions";
-import { DISTRICTS, TWISTS, tributesPerDistrict, type GameMode, type Twist } from "@/lib/game";
-import { Button, Panel, districtColor, useAction } from "@/components/ui";
+import { DISTRICTS, MAX_PLAYERS, TWISTS, tributesPerDistrict, type GameMode, type Twist } from "@/lib/game";
+import { Button, Panel, useAction } from "@/components/ui";
 import type { ReadyRoom } from "./room";
 
 const NAME_KEY = "arena:displayName";
@@ -24,7 +24,6 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
   const router = useRouter();
   const supabase = createClient();
   const [name, setName] = useState(savedName);
-  const [pickedDistrict, setPickedDistrict] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const { busy, error, run, setError } = useAction();
 
@@ -44,7 +43,11 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
   function join(e: React.FormEvent) {
     e.preventDefault();
     const displayName = name.trim();
-    if (!displayName || !pickedDistrict) return;
+    if (!displayName) return;
+    if (entries.length >= MAX_PLAYERS) {
+      setError(`This game is full: at most ${MAX_PLAYERS} players (2 per district).`);
+      return;
+    }
     if (entries.some((x) => x.display_name.toLowerCase() === displayName.toLowerCase())) {
       setError("Someone already has that name. Pick another.");
       return;
@@ -53,14 +56,8 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
       localStorage.setItem(NAME_KEY, displayName);
     } catch {}
     void write(() =>
-      supabase.from("game_entries").insert({ game_id: game.id, display_name: displayName, district: pickedDistrict }),
-    );
-  }
-
-  function switchDistrict(district: number) {
-    if (!me || me.district === district) return;
-    void write(() =>
-      supabase.from("game_entries").update({ district }).eq("game_id", game.id).eq("user_id", userId),
+      // The real district is drawn at the reaping; this is just a placeholder.
+      supabase.from("game_entries").insert({ game_id: game.id, display_name: displayName, district: 1 }),
     );
   }
 
@@ -86,7 +83,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
   }
 
   const humans = entries.length;
-  const reapedHumans = DISTRICTS.reduce((s, d) => s + Math.min(perDistrict, entries.filter((e) => e.district === d).length), 0);
+  const reapedHumans = Math.min(humans, MAX_PLAYERS);
 
   return (
     <main className="min-h-screen bg-black text-white px-4 py-8">
@@ -125,26 +122,11 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
                 placeholder="Your tribute's name"
                 className="px-4 py-3 bg-black border border-zinc-700 rounded-lg focus:outline-none focus:border-amber-500"
               />
-              <div>
-                <p className="text-sm text-gray-400 mb-2">Choose your district:</p>
-                <div className="grid grid-cols-6 md:grid-cols-12 gap-2">
-                  {DISTRICTS.map((d) => (
-                    <button
-                      type="button"
-                      key={d}
-                      onClick={() => setPickedDistrict(d)}
-                      className="py-3 rounded-lg font-bold border-2 transition"
-                      style={{
-                        borderColor: pickedDistrict === d ? districtColor(d) : "#3f3f46",
-                        background: pickedDistrict === d ? `${districtColor(d)}33` : "black",
-                      }}
-                    >
-                      {d}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <Button type="submit" disabled={busy || !name.trim() || !pickedDistrict} className="self-start">
+              <p className="text-sm text-gray-400">
+                You don&apos;t choose your district. At the reaping the Capitol sends every player to one, and never
+                more than two players to the same district.
+              </p>
+              <Button type="submit" disabled={busy || !name.trim()} className="self-start">
                 Enter the reaping
               </Button>
               {isHost && (
@@ -196,47 +178,26 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
 
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-            <h2 className="text-xl font-semibold">The district bowls</h2>
-            {me && <span className="text-sm text-gray-500">Click a district to move your name</span>}
+            <h2 className="text-xl font-semibold">Names in the bowl</h2>
+            <span className="text-sm text-gray-500">{humans}/{MAX_PLAYERS} players · districts are drawn at the reaping</span>
           </div>
           {!me && !isHost ? (
-            <p className="text-gray-500">Enter your name above to see who&apos;s in each bowl.</p>
+            <p className="text-gray-500">Enter your name above to see who else is in.</p>
+          ) : entries.length === 0 ? (
+            <p className="text-gray-600 italic">No one yet. Empty spots are filled by computer tributes.</p>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-3">
-              {DISTRICTS.map((d) => {
-                const names = entries.filter((e) => e.district === d);
-                const mine = me?.district === d;
-                return (
-                  <button
-                    key={d}
-                    onClick={() => switchDistrict(d)}
-                    disabled={!me || mine || busy}
-                    className="text-left p-4 rounded-xl border-2 min-h-28 disabled:cursor-default bg-zinc-950 enabled:hover:bg-zinc-900 transition"
-                    style={{ borderColor: mine ? districtColor(d) : "#27272a" }}
-                  >
-                    <div className="flex flex-wrap justify-between items-baseline gap-x-2">
-                      <span className="font-bold text-lg whitespace-nowrap" style={{ color: districtColor(d) }}>
-                        District {d}
-                      </span>
-                      <span className="text-xs text-gray-500">{perDistrict} reaped</span>
-                    </div>
-                    <ul className="mt-2 text-sm">
-                      {names.length === 0 && <li className="text-gray-600 italic">Empty: bots will be reaped</li>}
-                      {names.map((n) => (
-                        <li key={n.user_id} className={n.user_id === userId ? "text-amber-400" : "text-gray-300"}>
-                          {n.display_name}
-                          {n.user_id === game.host_id && <span className="text-gray-500"> (host)</span>}
-                          {n.user_id === userId && " (you)"}
-                        </li>
-                      ))}
-                      {names.length > perDistrict && (
-                        <li className="text-xs text-amber-600 mt-1">Only {perDistrict} will be drawn. The rest may volunteer!</li>
-                      )}
-                    </ul>
-                  </button>
-                );
-              })}
-            </div>
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-2">
+              {entries.map((n) => (
+                <li
+                  key={n.user_id}
+                  className={`px-3 py-2 rounded-lg border bg-zinc-950 text-sm truncate ${n.user_id === userId ? "border-amber-500 text-amber-400" : "border-zinc-800 text-gray-300"}`}
+                >
+                  {n.display_name}
+                  {n.user_id === game.host_id && <span className="text-gray-500"> (host)</span>}
+                  {n.user_id === userId && " (you)"}
+                </li>
+              ))}
+            </ul>
           )}
         </section>
 
@@ -271,9 +232,9 @@ function HowToPlay() {
     <details className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 group">
       <summary className="cursor-pointer font-semibold text-amber-500">How to play</summary>
       <ol className="mt-3 space-y-2 text-sm text-gray-300 list-decimal list-inside">
-        <li><b>The Reaping:</b> names are drawn from each district&apos;s bowl. Not drawn? You can volunteer to take someone&apos;s place.</li>
-        <li><b>Training:</b> spread 9 points across Strength, Speed and Survival, and pick your weapon skill. Try a practice fight.</li>
-        <li><b>The Arena:</b> every round you get a story scene and choose what to do. Choices can find you food, weapons, allies, or enemies.</li>
+        <li><b>The Reaping:</b> every player is sent to a district (never more than two per district) and the names are read out.</li>
+        <li><b>Training:</b> spend your training sessions at the stations. How well you do there sets your Strength, Speed, Survival and weapon skill.</li>
+        <li><b>The Arena:</b> walk the map, grab supplies, and talk to the tributes you meet. Make allies, trade news, or pick a fight.</li>
         <li><b>Fights:</b> run into another tribute and a real-time fight begins. Hit, block, dodge, or hold against the edge to escape.</li>
         <li><b>Survive:</b> watch your health and hunger. The arena gets deadlier every day. Last tribute standing wins.</li>
       </ol>

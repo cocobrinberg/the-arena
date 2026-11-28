@@ -30,6 +30,9 @@ export type FrameState = {
   snares: { x: number; y: number }[];
   embers: { x: number; y: number; life: number }[];
   closedPulse: number;
+  // zoom: 1 = normal, < 1 pulled in close (fights, talking), > 1 pulled back (long walks).
+  // x, y: the point the camera centres on.
+  cam: { zoom: number; x: number; y: number };
 };
 
 export class Explore3D {
@@ -367,12 +370,16 @@ export class Explore3D {
     const px = X(p.x);
     const pz = X(p.y);
 
-    // camera: low and close behind you, like the fight scene, looking out to the horizon
-    const want = new THREE.Vector3(px, 140, pz + 230);
+    // camera: low and close behind you, like the fight scene, looking out to the
+    // horizon. It pulls in for fights and conversations and back on long walks.
+    const z = f.cam.zoom;
+    const cx = X(f.cam.x);
+    const cz = X(f.cam.y);
+    const want = new THREE.Vector3(cx, 140 * z, cz + 230 * z);
     if (this.camPos.lengthSq() === 0) this.camPos.copy(want);
     this.camPos.lerp(want, 1 - Math.pow(0.001, dt));
     this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camPos.x, 30, this.camPos.z - 230 - 120);
+    this.camera.lookAt(this.camPos.x, 24 + 6 * z, this.camPos.z - 230 * z - 120 * Math.min(1.4, z));
     this.sun.position.set(px + 300, 700, pz + 200);
     this.sun.target.position.set(px, 0, pz);
     if (this.playerLight) this.playerLight.position.set(px, 80, pz);

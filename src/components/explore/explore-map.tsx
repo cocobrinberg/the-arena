@@ -24,6 +24,7 @@ import {
   ActionPad, InventoryBar, Joystick, LandscapeGate, SPRINT_AFTER_MS, useIsTouch,
 } from "@/components/controls/touch-controls";
 import { Explore3D } from "./explore-3d";
+import { IncomingTalk, TalkPanel, useTalk } from "@/components/talk/talk";
 import { arenaTheme } from "@/lib/explore/themes";
 
 type Props = {
@@ -152,6 +153,15 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
   const embers = useRef<{ x: number; y: number; vy: number; life: number }[]>([]);
   const gongAt = useRef<number | null>(null);
   const attackCd = useRef(0);
+  // Camera: pulled in for fights and conversations, back on long walks.
+  const fightCam = useRef<{ id: string; until: number } | null>(null);
+  const talking = useRef<string | null>(null);
+  const nearRef = useRef<string | null>(null);
+  const talk = useTalk(game.id, me.id);
+  const [talkTo, setTalkTo] = useState<string | null>(null);
+  useEffect(() => {
+    talking.current = talkTo;
+  }, [talkTo]);
 
   const [inv, setInv] = useState<ItemId[]>(me.inventory);
   const invRef = useRef<ItemId[]>(me.inventory);
@@ -320,6 +330,8 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
     }
     sfx.hit(true);
     toast(`⚔️ You went for ${t.name}!`, "bad");
+    fightCam.current = { id, until: now + 2600 };
+    setTalkTo(null);
     report.current.ally = null;
     void save();
     void onAttack(id).then((err) => {
@@ -441,14 +453,14 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
     setSel(next);
   }, []);
 
-  const offerAlliance = useCallback((id: string) => {
-    const t = tributes.find((x) => x.id === id);
-    if (!t) return;
+  // Before asking a player to be allies, put it in your map report so the
+  // server can see you asked when they accept.
+  const offerAlliance = useCallback(async (id: string) => {
     report.current.ally = id;
     report.current.target = null;
-    markDirty();
-    toast(`🤝 You whistled to ${t.name}. If they're looking for allies too, you'll team up.`, "good");
-  }, [tributes, markDirty, toast]);
+    dirty.current = false;
+    await submitExplore(game.id, game.day, game.phase, JSON.stringify(report.current)).catch(() => null);
+  }, [game.id, game.day, game.phase]);
 
   // ---- keyboard
   useEffect(() => {
@@ -464,6 +476,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       if (k === "KeyK") doUse();
       if (k === "KeyI" || k === "KeyL") doThrow();
       if (k === "Space") doJump();
+      if (k === "KeyT" && nearRef.current) setTalkTo((cur) => (cur ? null : nearRef.current));
       const digit = /^Digit([1-6])$/.exec(k);
       if (digit) select(Number(digit[1]) - 1);
     };
@@ -498,6 +511,9 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
     let last = performance.now();
     let hudTick = 0;
     let lastSent = { x: report.current.x, y: report.current.y };
+    let zoom = 1;
+    let movingFor = 0;
+    let cam = { zoom: 1, x: player.current.x, y: player.current.y };
 
     const resize = () => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -556,6 +572,10 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         my = ky / l;
         sprint = k.has("ShiftLeft") || k.has("ShiftRight") ||
           (inp.keyHeldSince !== null && now - inp.keyHeldSince > SPRINT_AFTER_MS);
+      }
+      if (talking.current) {
+        mx = 0;
+        my = 0;
       }
       const mag = Math.min(1, Math.hypot(mx, my));
       if (!p.dead && !frozen && mag > 0.1) {
@@ -802,6 +822,26 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       }
       embers.current = embers.current.filter((e) => e.life > 0);
 
+      // camera zoom
+      let nearest = Infinity;
+      for (const pos of othersPos.current.values()) {
+        if (!pos.dead) nearest = Math.min(nearest, dist(pos.x, pos.y, p.x, p.y));
+      }
+      movingFor = p.spd > 0.05 ? movingFor + dt : Math.max(0, movingFor - dt * 3);
+      const fc = fightCam.current && now < fightCam.current.until ? fightCam.current : null;
+      const talkPos = talking.current ? othersPos.current.get(talking.current) : null;
+      const focusPos = fc ? othersPos.current.get(fc.id) : talkPos;
+      let wantZoom = 1;
+      if (fc) wantZoom = 0.42;
+      else if (talkPos) wantZoom = 0.55;
+      else if (nearest < 280) wantZoom = 0.62 + 0.38 * Math.max(0, (nearest - 110) / 170);
+      else if (movingFor > 1.5) wantZoom = 1 + Math.min(0.9, (movingFor - 1.5) * 0.35);
+      // Pull in quickly, drift back out slowly.
+      zoom += (wantZoom - zoom) * (1 - Math.pow(wantZoom < zoom ? 0.05 : 0.5, dt));
+      cam = focusPos
+        ? { zoom, x: (p.x + focusPos.x) / 2, y: (p.y + focusPos.y) / 2 }
+        : { zoom, x: p.x, y: p.y };
+
       draw(ctx, cv, now, burning, frozen);
 
       // HUD at ~10 fps
@@ -814,6 +854,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
             break;
           }
         }
+        nearRef.current = near;
         const next = {
           hp: Math.round(p.hp), hunger: Math.round(p.hunger), stamina: Math.round(p.stamina),
           zone: zoneAt(p.x, p.y), near, burning, cloak: r.cloak, target: r.target, ally: r.ally,
@@ -848,6 +889,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         snares: snares.current,
         embers: embers.current,
         closedPulse: Math.sin(now / 300),
+        cam,
       });
 
       // screen-space overlay on top of the 3D view
@@ -956,7 +998,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
 
   const selected = inv[sel];
   const nearT = hud.near ? tributes.find((t) => t.id === hud.near) : null;
-  const canAlly = nearT && game.twist !== "lone_wolves" && !me.ally_id && hud.ally !== nearT.id && hud.target !== nearT.id;
+  const talkPeer = talkTo ? tributes.find((t) => t.id === talkTo && t.alive) ?? null : null;
   const useLabel = !selected || isWeapon(selected)
     ? (selected === "bow" ? "Shoot" : "Weapon")
     : selected === "cloak" ? (hud.cloak ? "Remove" : "Wear") : selected === "snare" ? "Set" : selected === "medkit" ? "Heal" : selected === "water" ? "Drink" : "Eat";
@@ -1018,15 +1060,28 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         </button>
       </div>
 
-      {canAlly && nearT && (
+      {nearT && !talkPeer && (
         <button
           type="button"
-          onClick={() => offerAlliance(nearT.id)}
-          className="absolute left-1/2 -translate-x-1/2 bottom-36 px-4 py-2 rounded-full bg-emerald-700/90 border-2 border-emerald-300 text-white font-bold text-sm"
+          onClick={() => setTalkTo(nearT.id)}
+          className="absolute left-1/2 -translate-x-1/2 bottom-36 px-4 py-2 rounded-full bg-zinc-900/90 border-2 border-amber-400 text-white font-bold text-sm"
         >
-          🤝 Ask {nearT.name} to be allies
+          💬 Talk to {nearT.name}{me.ally_id === nearT.id ? " 🤝" : ""}{touch ? "" : " (T)"}
         </button>
       )}
+      {talkPeer && (
+        <TalkPanel
+          gameId={game.id} me={me} peer={talkPeer} tributes={tributes} place="arena" talk={talk}
+          loneWolves={game.twist === "lone_wolves"}
+          onClose={() => setTalkTo(null)}
+          onAttack={(id) => {
+            toast(`⚔️ ${talkPeer.name} goes for you!`, "bad");
+            hitTribute(id);
+          }}
+          onOffer={offerAlliance}
+        />
+      )}
+      <IncomingTalk talk={talk} tributes={tributes} onOpen={setTalkTo} />
 
       {touch ? (
         <div className="absolute inset-0 pointer-events-none">
@@ -1049,7 +1104,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         </div>
       ) : (
         <div className="absolute bottom-[5.5rem] left-1/2 -translate-x-1/2 text-[11px] text-white/70 bg-black/50 rounded-full px-3 py-1 whitespace-nowrap pointer-events-none">
-          Move WASD · Sprint Shift (or keep moving) · Hit J · Use K · Throw I · Jump Space · Items 1-6
+          Move WASD · Sprint Shift (or keep moving) · Hit J · Use K · Throw I · Jump Space · Talk T · Items 1-6
         </div>
       )}
 

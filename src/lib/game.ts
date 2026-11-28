@@ -124,6 +124,10 @@ export type GameEvent = {
 
 export const DISTRICT_COUNT = 12;
 export const DISTRICTS = Array.from({ length: DISTRICT_COUNT }, (_, i) => i + 1);
+// Players don't pick a district: the Capitol assigns them at the reaping,
+// and never sends more than this many players to the same district.
+export const MAX_PLAYERS_PER_DISTRICT = 2;
+export const MAX_PLAYERS = MAX_PLAYERS_PER_DISTRICT * DISTRICT_COUNT;
 
 export const DISTRICT_COLORS = [
   "#f59e0b", "#ef4444", "#3b82f6", "#10b981", "#a855f7", "#ec4899",

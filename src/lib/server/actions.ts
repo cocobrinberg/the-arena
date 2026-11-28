@@ -12,7 +12,7 @@ import {
   simulateTributeFight, startArena, type EngineEvent,
 } from "@/lib/engine/engine";
 import { createRng, randomSeed } from "@/lib/engine/rng";
-import { parseReport, zoneAt } from "@/lib/explore/world";
+import { hashString, parseReport, zoneAt } from "@/lib/explore/world";
 import type { FightResult } from "@/lib/fight/sim";
 import {
   FIGHT_TIMEOUT_MS, phaseEndsAt,
@@ -115,6 +115,9 @@ export async function beginReaping(gameId: string) {
         .select("id, reap_order");
       if (error) throw error;
       const idByOrder = new Map(inserted!.map((r) => [r.reap_order as number, r.id as string]));
+      // Record which district each player was sent to.
+      await Promise.all(plan.entries.map((e) =>
+        db.from("game_entries").update({ district: e.district }).eq("game_id", gameId).eq("user_id", e.user_id)));
 
       const schedule: ReapingSlot[] = plan.schedule.map((slot) => ({
         ...slot,
@@ -194,6 +197,8 @@ export async function finishReaping(gameId: string) {
 // ----------------------------------------------------------------- training
 
 const SKILL_IDS: Skill[] = ["spear", "knives", "bow", "fists", "traps"];
+// Base 1 in each stat, plus what you earn in training (bots get 9 in all).
+const MAX_TRAINED_TOTAL = 12;
 
 export async function saveTraining(
   gameId: string, input: { strength: number; speed: number; survival: number; skill: Skill },
@@ -203,9 +208,10 @@ export async function saveTraining(
     const db = createAdminClient();
     const game = await getGame(db, gameId);
     if (game.status !== "training") throw new GameError("Training is over.");
+    // Stats come from how well you did at the training stations.
     const stats = [input.strength, input.speed, input.survival];
-    if (stats.some((s) => !Number.isInteger(s) || s < 1 || s > 5) || stats.reduce((a, b) => a + b, 0) !== 9) {
-      throw new GameError("Spread exactly 9 points, between 1 and 5 each.");
+    if (stats.some((s) => !Number.isInteger(s) || s < 1 || s > 5) || stats.reduce((a, b) => a + b, 0) > MAX_TRAINED_TOTAL) {
+      throw new GameError("Those training results don't add up.");
     }
     if (!SKILL_IDS.includes(input.skill)) throw new GameError("Pick a skill.");
     const { data, error } = await db
@@ -234,6 +240,79 @@ export async function beginArena(gameId: string) {
       { kind: "arena", text: `${tributes.length} tributes rise into the arena. Let the Games begin!`, tribute_ids: [] },
     ]);
   });
+}
+
+// ---------------------------------------------------------------- alliances
+
+export type AllianceOutcome = "allied" | "declined" | "pending" | "taken";
+
+// Ask another tribute to be your ally, face to face (in training or on the
+// map). A computer tribute decides on the spot; asking again this round
+// gets the same answer. A player has to ask you back.
+export async function formAlliance(
+  gameId: string, otherId: string,
+): Promise<ActionResult & { outcome?: AllianceOutcome }> {
+  let outcome: AllianceOutcome = "declined";
+  const res = await run(async () => {
+    const uid = await currentUserId();
+    const db = createAdminClient();
+    const game = await getGame(db, gameId);
+    if (game.status !== "training" && game.status !== "arena") throw new GameError("Not now.");
+    if (game.twist === "lone_wolves") throw new GameError("Alliances are forbidden in these Games.");
+    const tributes = await getTributes(db, gameId);
+    const me = tributes.find((t) => t.user_id === uid && t.alive);
+    const other = tributes.find((t) => t.id === otherId && t.alive);
+    if (!me) throw new GameError("You don't have a living tribute.");
+    if (!other || other.id === me.id) throw new GameError("They're gone.");
+    if (me.ally_id === other.id) {
+      outcome = "allied";
+      return;
+    }
+    if (me.ally_id || other.ally_id) {
+      outcome = "taken";
+      return;
+    }
+
+    let yes: boolean;
+    if (other.is_bot) {
+      const rng = createRng(hashString(`ally:${game.id}:${me.id}:${other.id}:${game.day}:${game.phase}:${game.status}`));
+      const base = other.personality === "hunter" ? 0.3 : other.personality === "survivor" ? 0.55 : 0.7;
+      yes = rng.next() < base + (other.district === me.district ? 0.25 : 0);
+    } else if (game.status === "arena") {
+      // They asked first if their map report this round names you.
+      const { data } = await db.from("choices").select("choice_id")
+        .eq("tribute_id", other.id).eq("day", game.day).eq("phase", game.phase).maybeSingle();
+      const r = data ? parseReport(data.choice_id as string) : null;
+      yes = r?.ally === me.id;
+      if (!yes) {
+        outcome = "pending";
+        return;
+      }
+    } else {
+      // Training: offers are kept as a row for day 0.
+      const { data } = await db.from("choices").select("choice_id")
+        .eq("tribute_id", other.id).eq("day", 0).eq("phase", "bloodbath").maybeSingle();
+      yes = data?.choice_id === me.id;
+      if (!yes) {
+        const { error } = await db.from("choices").upsert(
+          { game_id: gameId, tribute_id: me.id, day: 0, phase: "bloodbath", scene_id: "ally-offer", choice_id: other.id },
+          { onConflict: "tribute_id,day,phase" },
+        );
+        if (error) throw error;
+        outcome = "pending";
+        return;
+      }
+    }
+    if (!yes) return;
+    me.ally_id = other.id;
+    other.ally_id = me.id;
+    await saveTributes(db, tributes, [me.id, other.id]);
+    await addEvents(db, gameId, game.day, game.status === "arena" ? game.phase : "training", [
+      { kind: "alliance", text: `${me.name} (D${me.district}) and ${other.name} (D${other.district}) shook hands on an alliance.`, tribute_ids: [me.id, other.id] },
+    ]);
+    outcome = "allied";
+  });
+  return res.ok ? { ok: true, outcome } : res;
 }
 
 // -------------------------------------------------------------------- arena
