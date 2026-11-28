@@ -11,7 +11,7 @@ import Training from "./training";
 import Arena from "./arena";
 import Victory from "./victory";
 
-const ChariotRace = dynamic(() => import("@/components/parade/chariot-race"), { ssr: false });
+const TributeParade = dynamic(() => import("@/components/parade/tribute-parade"), { ssr: false });
 
 export type ReadyRoom = Room & { game: NonNullable<Room["game"]>; userId: string };
 
@@ -53,7 +53,7 @@ export default function GameRoom() {
   }
 }
 
-// Everyone watches the chariot race once before training (remembered per game).
+// Everyone watches the tribute parade once before training (remembered per game).
 function ParadeThenTraining({ room }: { room: ReadyRoom }) {
   const key = `arena:parade:${room.game.id}`;
   const [seen, setSeen] = useState<boolean | null>(null);
@@ -69,8 +69,7 @@ function ParadeThenTraining({ room }: { room: ReadyRoom }) {
   if (seen) return <Training room={room} />;
   const me = room.tributes.find((t) => t.user_id === room.userId);
   return (
-    <ChariotRace
-      seed={room.game.id}
+    <TributeParade
       tributes={room.tributes}
       myDistrict={me?.district ?? null}
       onDone={() => {
