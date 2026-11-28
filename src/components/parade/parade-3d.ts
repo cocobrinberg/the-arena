@@ -653,7 +653,7 @@ export class Parade3D {
       const inZ = c.dx; // towards the inside of the circle
       if (follow >= 0) {
         shot = "follow";
-        want = new THREE.Vector3(c.x - c.dx * 9 + inX * 6, 4.2, c.z - c.dz * 9 + inZ * 6);
+        want = new THREE.Vector3(c.x - c.dx * 4 + inX * 6.5, 5, c.z - c.dz * 4 + inZ * 6.5);
         look = new THREE.Vector3(c.x + c.dx * 3, 1.8, c.z + c.dz * 3);
       } else {
         // a long-lens tracking shot, easing round from the front quarter

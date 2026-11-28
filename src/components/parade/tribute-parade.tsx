@@ -36,7 +36,8 @@ export default function TributeParade({ tributes, myDistrict, onDone, startAt = 
   const inCircle = t >= parade.arrive - 1.5;
   const featured = followMine && mine >= 0 ? mine : featuredAt(parade, rt);
   const fd = parade.districts[featured];
-  const call = [...parade.calls].reverse().find((c) => c.t <= rt);
+  const following = followMine && mine >= 0 && !inCircle && t >= 0.5;
+  const call = following ? { text: THEMES[parade.districts[mine]].call } : [...parade.calls].reverse().find((c) => c.t <= rt);
   const over = t >= parade.duration - 0.5;
 
   return (
