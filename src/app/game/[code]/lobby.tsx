@@ -86,12 +86,12 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
   const reapedHumans = Math.min(humans, MAX_PLAYERS);
 
   return (
-    <main className="min-h-screen bg-black text-white px-4 py-8">
+    <main className="min-h-screen text-white px-4 py-8">
       <div className="max-w-5xl mx-auto flex flex-col gap-6">
         <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <Link href="/" className="text-sm text-gray-500 hover:text-gray-300">← THE ARENA</Link>
-            <h1 className="text-3xl font-bold tracking-wide text-amber-500">
+            <h1 className="text-3xl sm:text-4xl font-black text-gilded">
               {game.mode === "quell" ? "Quarter Quell" : "The Games"} Lobby
             </h1>
             <p className="text-gray-400">
@@ -101,7 +101,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
           <div className="flex items-center gap-3">
             <div className="text-right">
               <div className="text-xs uppercase text-gray-500">Join code</div>
-              <div className="text-4xl font-mono font-bold tracking-[0.3em] text-amber-400">{game.code}</div>
+              <div className="text-4xl font-mono font-bold tracking-[0.3em] text-amber-300 drop-shadow-[0_0_12px_rgba(245,158,11,0.4)]">{game.code}</div>
             </div>
             <Button variant="ghost" onClick={copyInvite} className="text-sm px-3 py-2">
               {copied ? "Copied!" : "Copy link"}
@@ -120,7 +120,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
                 onChange={(e) => setName(e.target.value)}
                 maxLength={24}
                 placeholder="Your tribute's name"
-                className="px-4 py-3 bg-black border border-zinc-700 rounded-lg focus:outline-none focus:border-amber-500"
+                className="px-4 py-3 bg-black/50 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500/70"
               />
               <p className="text-sm text-gray-400">
                 You don&apos;t choose your district. At the reaping the Capitol sends every player to one, and never
@@ -150,7 +150,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
                 disabled={!isHost || busy}
                 onClick={() => updateSettings(m, game.twist)}
                 className={`px-4 py-2 rounded-lg border font-semibold disabled:cursor-default ${
-                  game.mode === m ? "bg-amber-600 border-amber-500" : "border-zinc-700 enabled:hover:border-amber-500"
+                  game.mode === m ? "bg-amber-500/15 border-amber-500/80 text-amber-200" : "border-white/10 text-gray-300 enabled:hover:border-white/25"
                 }`}
               >
                 {m === "standard" ? "Standard (24)" : "Quarter Quell"}
@@ -165,7 +165,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
                   disabled={!isHost || busy}
                   onClick={() => updateSettings("quell", t.id)}
                   className={`text-left p-3 rounded-lg border disabled:cursor-default ${
-                    game.twist === t.id ? "bg-amber-900/40 border-amber-500" : "border-zinc-700 enabled:hover:border-amber-500"
+                    game.twist === t.id ? "bg-amber-500/10 border-amber-500/70" : "border-white/10 enabled:hover:border-white/25"
                   }`}
                 >
                   <div className="font-semibold">{t.name}</div>
@@ -190,7 +190,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
               {entries.map((n) => (
                 <li
                   key={n.user_id}
-                  className={`px-3 py-2 rounded-lg border bg-zinc-950 text-sm truncate ${n.user_id === userId ? "border-amber-500 text-amber-400" : "border-zinc-800 text-gray-300"}`}
+                  className={`px-3 py-2 rounded-xl border bg-zinc-950/70 text-sm truncate ${n.user_id === userId ? "border-amber-500/70 text-amber-300" : "border-white/[0.07] text-gray-300"}`}
                 >
                   {n.display_name}
                   {n.user_id === game.host_id && <span className="text-gray-500"> (host)</span>}
@@ -203,7 +203,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
 
         <HowToPlay />
 
-        <footer className="flex flex-wrap gap-3 items-center sticky bottom-0 bg-black/90 py-3 border-t border-zinc-900">
+        <footer className="flex flex-wrap gap-3 items-center sticky bottom-0 bg-black/70 backdrop-blur-md py-3 border-t border-white/[0.06]">
           {isHost ? (
             <>
               <Button disabled={busy} onClick={() => run(() => beginReaping(game.id))}>
@@ -229,7 +229,7 @@ export default function Lobby({ room }: { room: ReadyRoom }) {
 
 function HowToPlay() {
   return (
-    <details className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 group">
+    <details className="rounded-2xl border border-white/[0.07] bg-zinc-950/70 p-4 group">
       <summary className="cursor-pointer font-semibold text-amber-500">How to play</summary>
       <ol className="mt-3 space-y-2 text-sm text-gray-300 list-decimal list-inside">
         <li><b>The Reaping:</b> every player is sent to a district (never more than two per district) and the names are read out.</li>

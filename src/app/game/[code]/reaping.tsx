@@ -53,7 +53,7 @@ export default function Reaping({ room }: { room: ReadyRoom }) {
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-gray-500">Game {game.code}</p>
-            <h1 className="text-3xl sm:text-4xl font-black tracking-wide text-amber-500">The Reaping</h1>
+            <h1 className="text-3xl sm:text-4xl font-black text-gilded">The Reaping</h1>
           </div>
           {isHost && (
             <Button variant={done ? "primary" : "ghost"} disabled={busy} onClick={() => run(() => finishReaping(game.id))}>

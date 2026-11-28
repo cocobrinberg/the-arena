@@ -51,7 +51,7 @@ export default function GameRoom() {
 
 function Screen({ children }: { children: React.ReactNode }) {
   return (
-    <main className="min-h-screen bg-black text-white flex flex-col items-center justify-center gap-4 px-4 text-center">
+    <main className="min-h-screen text-white flex flex-col items-center justify-center gap-4 px-4 text-center">
       {children}
     </main>
   );

@@ -134,12 +134,12 @@ export default function Training({ room }: { room: ReadyRoom }) {
   const talkPeer = talkTo ? tributes.find((t) => t.id === talkTo) ?? null : null;
 
   return (
-    <main className="min-h-screen bg-black text-white px-4 py-6">
+    <main className="min-h-screen text-white px-4 py-6">
       <div className="max-w-5xl mx-auto flex flex-col gap-6">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-gray-500">Game {game.code}</p>
-            <h1 className="text-3xl sm:text-4xl font-black tracking-wide text-amber-500">Training Center</h1>
+            <h1 className="text-3xl sm:text-4xl font-black text-gilded">Training Center</h1>
           </div>
           {isHost && (
             <div className="flex items-center gap-3">
