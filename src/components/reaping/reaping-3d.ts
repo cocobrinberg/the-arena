@@ -85,7 +85,7 @@ export class Reaping3D {
 
     this.escort = new Human("#d6338a", 1.75, "escort", {
       shirt: "#d6338a", pants: "#6a1b9a", hair: "#ff7ac2", hairStyle: 4, skin: "#f6dcc8", sleeves: true, shoes: "#f5d142", tall: 1.02,
-    });
+    }, false); // costumed: keep the simple figure so the colours show
     this.escort.ring.visible = false;
     this.scene.add(this.escort.root);
     // mayor and two officials at the back of the stage
@@ -94,7 +94,7 @@ export class Reaping3D {
       { x: 5, look: { shirt: "#3a3a42", pants: "#2b2b30", sleeves: true } },
       { x: 6.4, look: { shirt: "#4a3a34", pants: "#2b2b30", sleeves: true } },
     ].forEach(({ x, look }, i) => {
-      const h = new Human("#333", 1.75, "official" + i, look);
+      const h = new Human("#333", 1.75, "official" + i, look, false);
       h.ring.visible = false;
       h.root.position.set(x, STAGE_Y, -8.4);
       this.officials.push(h);
@@ -103,7 +103,7 @@ export class Reaping3D {
     // Peacekeepers along the pens, all in white
     for (let i = 0; i < 8; i++) {
       const side = i < 4 ? -1 : 1;
-      const h = new Human("#fff", 1.8, "pk" + i, { shirt: "#f2f2f0", pants: "#e8e8e6", shoes: "#1a1a1a", hair: "#f2f2f0", hairStyle: 3, sleeves: true, build: 1.1 });
+      const h = new Human("#fff", 1.8, "pk" + i, { shirt: "#f2f2f0", pants: "#e8e8e6", shoes: "#1a1a1a", hair: "#f2f2f0", hairStyle: 3, sleeves: true, build: 1.1 }, false);
       h.ring.visible = false;
       h.root.position.set(side * 8.6, 0, 0.5 + (i % 4) * 2.8);
       h.root.rotation.y = -side * 0.4 + Math.PI;
@@ -321,7 +321,7 @@ export class Reaping3D {
           sleeves: k % 3 !== 0,
           hairStyle: girl ? [1, 2, 4, 1, 5][k % 5] : [0, 3, 0, 5][k % 4],
           build: girl ? 0.9 : 1.02,
-        });
+        }, false); // hundreds of people: the light figure
         h.ring.visible = false;
         const p = spot(col, row);
         const j = hash(`${district}${col}${row}`);

@@ -122,9 +122,9 @@ export function Joystick({
       <div
         className="absolute -translate-x-1/2 -translate-y-1/2 transition-opacity"
         style={{
-          left: shown ? shown.x : 110,
-          top: shown ? shown.y : "calc(100% - 110px)",
-          opacity: shown ? 0.7 : 0.3,
+          left: shown ? shown.x : 118,
+          top: shown ? shown.y : "calc(100% - 118px)",
+          opacity: shown ? 0.95 : 0.6,
         }}
       >
         {/* base */}
@@ -133,10 +133,10 @@ export function Joystick({
           style={{
             width: R * 2 + 28,
             height: R * 2 + 28,
-            background: "rgba(14,14,16,0.35)",
-            backdropFilter: "blur(6px)",
-            border: `1.5px solid ${sprint ? "rgba(252,211,77,0.85)" : "rgba(255,255,255,0.25)"}`,
-            boxShadow: sprint ? "0 0 18px rgba(252,211,77,0.3)" : "none",
+            background: "radial-gradient(circle, rgba(255,255,255,0.04) 55%, rgba(255,255,255,0.14))",
+            backdropFilter: "blur(4px)",
+            border: `2.5px solid ${sprint ? "rgba(255,214,102,0.95)" : "rgba(255,255,255,0.7)"}`,
+            boxShadow: sprint ? "0 0 22px rgba(255,214,102,0.45)" : "0 0 0 6px rgba(255,255,255,0.05), 0 6px 18px rgba(0,0,0,0.3)",
           }}
         >
           {/* direction arrow around the rim */}
@@ -162,15 +162,16 @@ export function Joystick({
           <div
             className="absolute left-1/2 top-1/2 rounded-full flex items-center justify-center"
             style={{
-              width: 62,
-              height: 62,
+              width: 66,
+              height: 66,
               transform: `translate(calc(-50% + ${knob.x}px), calc(-50% + ${knob.y}px))`,
-              background: sprint ? "rgba(252,211,77,0.6)" : "rgba(255,255,255,0.4)",
-              border: "1.5px solid rgba(255,255,255,0.65)",
-              boxShadow: "0 4px 12px rgba(0,0,0,0.35)",
+              background: sprint
+                ? "radial-gradient(circle at 40% 35%, #fff6d6, #ffd666 70%)"
+                : "radial-gradient(circle at 40% 35%, #ffffff, #dfe3e8 70%)",
+              boxShadow: "0 6px 16px rgba(0,0,0,0.45), inset 0 -3px 6px rgba(0,0,0,0.15)",
             }}
           >
-            {sprint && <span className="text-[9px] font-bold text-black/70 tracking-widest">RUN</span>}
+            {sprint && <span className="text-[10px] font-black italic text-black/75 tracking-wider">SPRINT</span>}
           </div>
         </div>
       </div>
@@ -196,7 +197,10 @@ const TONES = {
   green: "#a3cf9f",
 } as const;
 
-function RoundButton({ spec, size }: { spec: PadButtonSpec; size: number }) {
+// Round sports-game buttons: a bright white rim on a smoky glass disc, a
+// bold white icon and its name in italic capitals. The main action is the
+// biggest and wears a coloured rim.
+function RoundButton({ spec, size, main = false }: { spec: PadButtonSpec; size: number; main?: boolean }) {
   const [down, setDown] = useState(false);
   const accent = TONES[spec.tone ?? "gold"];
   const set = (d: boolean) => {
@@ -216,22 +220,25 @@ function RoundButton({ spec, size }: { spec: PadButtonSpec; size: number }) {
       onPointerUp={() => set(false)}
       onPointerCancel={() => set(false)}
       onContextMenu={(e) => e.preventDefault()}
-      className="relative rounded-full flex flex-col items-center justify-center gap-1 select-none touch-none pointer-events-auto disabled:opacity-35 backdrop-blur-md"
+      className="relative rounded-full flex flex-col items-center justify-center select-none touch-none pointer-events-auto disabled:opacity-35 backdrop-blur-[3px] text-white"
       style={{
         width: size,
         height: size,
-        transform: down ? "scale(0.93)" : "scale(1)",
-        transition: "transform 70ms, background 70ms",
-        color: accent,
-        background: down ? "rgba(255,255,255,0.22)" : "rgba(14,14,16,0.5)",
-        border: `1.5px solid ${down ? accent : "rgba(255,255,255,0.28)"}`,
-        boxShadow: "0 4px 14px rgba(0,0,0,0.35)",
+        transform: down ? "scale(0.92)" : "scale(1)",
+        transition: "transform 60ms, background 60ms, box-shadow 60ms",
+        background: down
+          ? "radial-gradient(circle at 50% 40%, rgba(255,255,255,0.55), rgba(255,255,255,0.28))"
+          : "radial-gradient(circle at 50% 35%, rgba(255,255,255,0.2), rgba(20,22,28,0.38) 75%)",
+        border: `${main ? 3.5 : 2.5}px solid ${main ? accent : "rgba(255,255,255,0.88)"}`,
+        boxShadow: down
+          ? `0 0 24px ${main ? accent : "rgba(255,255,255,0.7)"}`
+          : "inset 0 0 0 1.5px rgba(255,255,255,0.18), 0 6px 16px rgba(0,0,0,0.35)",
       }}
     >
-      <span className="leading-none flex items-center justify-center">{spec.icon}</span>
+      <span className="leading-none flex items-center justify-center drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" style={{ transform: main ? "scale(1.3)" : undefined }}>{spec.icon}</span>
       <span
-        className="font-semibold uppercase text-white/85 leading-none tracking-[0.08em]"
-        style={{ fontSize: Math.max(9, size * 0.13) }}
+        className="font-black italic uppercase leading-none tracking-wide mt-1"
+        style={{ fontSize: Math.max(10, size * (main ? 0.14 : 0.16)), textShadow: "0 1px 3px rgba(0,0,0,0.75)" }}
       >
         {spec.label}
       </span>
@@ -239,18 +246,34 @@ function RoundButton({ spec, size }: { spec: PadButtonSpec; size: number }) {
   );
 }
 
-// The four buttons sit in a diamond: right, left, top, bottom.
+// Laid out like a football game's buttons: the main action big in the
+// corner, the others in an arc around it.
 export function ActionPad({
   right, left, top, bottom,
 }: { right: PadButtonSpec; left: PadButtonSpec; top: PadButtonSpec; bottom: PadButtonSpec }) {
-  const big = 74;
-  const small = 60;
+  const main = 98;
+  const small = 66;
+  const arc = 122; // distance from the main button's centre
+  const cx = 18 + main / 2; // main button centre, from the right and bottom edges
+  const at = (deg: number) => {
+    const a = (deg * Math.PI) / 180;
+    return { right: cx - Math.cos(a) * arc - small / 2, bottom: cx + Math.sin(a) * arc - small / 2 };
+  };
+  const spots = [
+    { spec: left, pos: at(178) },
+    { spec: bottom, pos: at(132) },
+    { spec: top, pos: at(88) },
+  ];
   return (
-    <div className="absolute right-3 bottom-24 sm:right-6 w-[210px] h-[190px] pointer-events-none">
-      <div className="absolute right-0 top-1/2 -translate-y-1/2"><RoundButton spec={right} size={big} /></div>
-      <div className="absolute left-0 top-1/2 -translate-y-1/2"><RoundButton spec={left} size={big} /></div>
-      <div className="absolute left-1/2 top-0 -translate-x-1/2"><RoundButton spec={top} size={small} /></div>
-      <div className="absolute left-1/2 bottom-0 -translate-x-1/2"><RoundButton spec={bottom} size={small} /></div>
+    <div className="absolute right-0 bottom-0 w-[260px] h-[260px] pointer-events-none">
+      <div className="absolute" style={{ right: 18, bottom: 18 }}>
+        <RoundButton spec={right} size={main} main />
+      </div>
+      {spots.map(({ spec, pos }) => (
+        <div key={spec.label} className="absolute" style={{ right: pos.right, bottom: pos.bottom }}>
+          <RoundButton spec={spec} size={small} />
+        </div>
+      ))}
     </div>
   );
 }

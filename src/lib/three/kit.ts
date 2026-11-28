@@ -4,6 +4,8 @@
 import * as THREE from "three";
 import { Sky } from "three/examples/jsm/objects/Sky.js";
 import type { WeaponId } from "@/lib/game";
+import { RealBody, loadPeopleModels, peopleModels } from "./people";
+import { addFilmLook } from "./film";
 
 // ------------------------------------------------------------ noise
 
@@ -157,13 +159,15 @@ export function dirtTexture(repeat: number) {
 // ------------------------------------------------------------ renderer + sky
 
 export function makeRenderer(canvas: HTMLCanvasElement, alpha = false) {
-  const r = new THREE.WebGLRenderer({ canvas, antialias: true, alpha, powerPreference: "high-performance" });
+  // No canvas antialiasing: the film pass renders into its own multisampled buffer.
+  const r = new THREE.WebGLRenderer({ canvas, antialias: false, alpha, powerPreference: "high-performance" });
   r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   r.shadowMap.enabled = true;
   r.shadowMap.type = THREE.PCFSoftShadowMap;
   r.toneMapping = THREE.ACESFilmicToneMapping;
   r.toneMappingExposure = 0.9;
   r.outputColorSpace = THREE.SRGBColorSpace;
+  addFilmLook(r);
   return r;
 }
 
@@ -393,9 +397,17 @@ export class Human {
   ring: THREE.Mesh;
   private blob: THREE.Mesh;
   private mats: THREE.MeshStandardMaterial[] = [];
+  private real: RealBody | null = null;
+  private disposed = false;
+  private height: number;
+  private seedN: number;
   readonly look: Look;
 
-  constructor(color: string, height: number, seed: string = color + Math.random(), look: Partial<Look> = {}) {
+  // real: use a rigged, realistic character (once the models have loaded;
+  // until then, and for big crowds or costumes, the simple figure is used).
+  constructor(color: string, height: number, seed: string = color + Math.random(), look: Partial<Look> = {}, real = true) {
+    this.height = height;
+    this.seedN = hash(seed);
     this.look = { ...lookFor(seed, color), ...look };
     const L = this.look;
     const g = geos();
@@ -543,6 +555,26 @@ export class Human {
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.y = height * 0.006;
     this.root.add(this.ring);
+
+    if (real) {
+      if (peopleModels()) this.becomeReal();
+      else void loadPeopleModels().then(() => this.becomeReal());
+    }
+  }
+
+  private becomeReal() {
+    const models = peopleModels();
+    if (!models || this.real || this.disposed) return;
+    const t = models[this.seedN % models.length];
+    // The body group is already scaled to this person's height, so build in metres.
+    const body = new RealBody(t, 1.75, 1, this.seedN);
+    this.real = body;
+    this.hips.visible = false;
+    this.body.add(body.group);
+    this.mats.push(...body.mats);
+    const w = this.weapon;
+    this.weapon = null;
+    this.hold(w);
   }
 
   // speed: 0 idle, ~0.5 walk, 1 run
@@ -558,6 +590,25 @@ export class Human {
     this.root.rotation.y += d * 0.35;
   }
 
+  // Hang something on the body (a crown, a cape, a helmet), in metres
+  // relative to that part: "head" sits at the centre of the head, "spine"
+  // at the base of the back, "hand" in the right hand. Works for both kinds
+  // of figure.
+  attach(where: "head" | "spine" | "hand", obj: THREE.Object3D) {
+    if (this.real) {
+      const bone = this.real.bone(where === "head" ? "Head" : where === "spine" ? "Spine" : "RightHand");
+      if (bone) {
+        // Bones are in the model's own units: scale metres to them.
+        const s = bone.getWorldScale(new THREE.Vector3()).x / this.body.getWorldScale(new THREE.Vector3()).x;
+        obj.scale.multiplyScalar(1 / s);
+        obj.position.multiplyScalar(1 / s);
+        bone.add(obj);
+        return;
+      }
+    }
+    (where === "head" ? this.head : where === "spine" ? this.spine : this.weaponHolder).add(obj);
+  }
+
   setFlash(on: boolean) {
     for (const m of this.mats) m.emissive.setRGB(on ? 0.6 : 0, on ? 0.08 : 0, on ? 0.05 : 0);
   }
@@ -571,15 +622,26 @@ export class Human {
   hold(weapon: WeaponId | string | null) {
     if (weapon === this.weapon) return;
     this.weapon = weapon;
-    this.weaponHolder.clear();
+    const holder = this.real ? this.real.holder : this.weaponHolder;
+    holder.clear();
     if (!weapon || weapon === "fists") return;
     // Weapons are built in metres, and so is the body.
-    this.weaponHolder.add(weaponMesh(weapon));
+    holder.add(weaponMesh(weapon));
   }
 
   update(dt: number, opts: PoseOpts = {}) {
     this.clock += dt;
     this.speed += (this.want - this.speed) * Math.min(1, dt * 8);
+    if (this.real) {
+      const armed = !!this.weapon && this.weapon !== "fists";
+      this.real.update(dt, this.speed, opts, armed);
+      this.body.position.y = -(opts.crouch ?? 0);
+      const dd = opts.dead ?? 0;
+      this.body.rotation.x = -dd * Math.PI * 0.5;
+      this.body.position.y += dd * 0.12 * this.scaleM;
+      this.blob.visible = dd < 0.5;
+      return;
+    }
     const m = Math.min(1, this.speed / 0.4); // how much walking
     const run = Math.max(0, Math.min(1, (this.speed - 0.5) / 0.4));
     if (m > 0.01) this.phase += dt * Math.PI * 2 * (0.9 + 0.5 * run);
@@ -654,6 +716,7 @@ export class Human {
   }
 
   dispose() {
+    this.disposed = true;
     this.root.removeFromParent();
   }
 }
