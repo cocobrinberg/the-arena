@@ -5,6 +5,7 @@
 
 import { ITEMS, POISON_DAMAGE, type Game, type ItemId, type Tribute, type WeaponId, type Zone } from "@/lib/game";
 import { createRng, type Rng } from "@/lib/engine/rng";
+import { arenaTheme } from "./themes";
 
 export const WORLD = 2400;
 export const CENTER = WORLD / 2;
@@ -117,6 +118,7 @@ type WorldTribute = Pick<Tribute, "id" | "district" | "location">;
 
 export function buildWorld(game: WorldGame, t: WorldTribute): WorldSpec {
   const rng = createRng(hashString(`${game.id}:${t.id}:${game.day}:${game.phase}`));
+  const theme = arenaTheme(game.id);
   const night = game.phase === "night";
   const bloodbath = game.phase === "bloodbath";
   const spawns: Spawn[] = [];
@@ -125,7 +127,7 @@ export function buildWorld(game: WorldGame, t: WorldTribute): WorldSpec {
   const eventZones = game.arena_event?.zones ?? [];
   let n = 0;
   const add = (kind: SpawnKind, p: { x: number; y: number }, crate = false) => {
-    const poison = (kind === "berries" && rng.chance(0.3)) || (kind === "food" && !crate && rng.chance(0.25));
+    const poison = (kind === "berries" || (kind === "food" && !crate)) && rng.chance(theme.poison);
     spawns.push({ id: `s${n++}`, kind, x: Math.round(p.x), y: Math.round(p.y), crate, poison });
   };
 

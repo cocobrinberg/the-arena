@@ -10,6 +10,7 @@ import {
   type Fight, type GameEvent, type Personality, type Tribute, type Zone,
 } from "@/lib/game";
 import { Avatar, Bar, Button, Panel, healthColor, useAction } from "@/components/ui";
+import { arenaTheme } from "@/lib/explore/themes";
 import type { ReadyRoom } from "./room";
 
 const FightArena = dynamic(() => import("@/components/fight/fight-arena"), { ssr: false });
@@ -139,7 +140,7 @@ function TopBar({ room, living }: { room: ReadyRoom; living: number }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs uppercase tracking-[0.3em] text-gray-500">
-            {game.mode === "quell" ? "Quarter Quell" : "The Games"} · {game.code}
+            {game.mode === "quell" ? "Quarter Quell" : "The Games"} · {game.code} · {arenaTheme(game.id).name}
           </p>
           <h1 className={`text-3xl sm:text-4xl font-black ${style.accent}`}>{phaseLabel(game.phase, game.day)}</h1>
           <PhaseClock room={room} />

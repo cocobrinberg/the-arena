@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { ARENA_R, CENTER, HORN_R, OUTER_ZONES, type Hazard, type Spawn, type WorldSpec } from "@/lib/explore/world";
 import { DISTRICT_COLORS, ITEMS, type ItemId, type Tribute, type Zone } from "@/lib/game";
+import { THEMES, type ArenaTheme } from "@/lib/explore/themes";
 import { Human, addLighting, emojiMat, forest, glowMat, grassTexture, loadHuman, makeRenderer, rocks } from "@/lib/three/kit";
 
 type Obstacle = { x: number; y: number; r: number; kind: "tree" | "rock" | "deadtree" };
@@ -56,6 +57,7 @@ export class Explore3D {
     myColor: string,
     others: Tribute[],
     private spotPoison = false, // survival experts can tell poisoned food apart
+    private theme: ArenaTheme = THEMES.forest,
   ) {
     this.renderer = makeRenderer(canvas);
     const night = world.night;
@@ -94,7 +96,7 @@ export class Explore3D {
     // world outside the force field
     const outside = new THREE.Mesh(
       new THREE.CircleGeometry(ARENA_R * 3.5, 64),
-      new THREE.MeshStandardMaterial({ map: grassTexture(60), color: 0x3d5a32, roughness: 1 }),
+      new THREE.MeshStandardMaterial({ map: grassTexture(60), color: this.theme.outside, roughness: 1 }),
     );
     outside.rotation.x = -Math.PI / 2;
     outside.position.y = -2;
@@ -106,7 +108,7 @@ export class Explore3D {
       // CircleGeometry runs counter-clockwise in XY; after rotating flat the
       // angle maps to -Z, so mirror to match the 2D map's angles.
       const geo = new THREE.CircleGeometry(ARENA_R, 48, -(i + 1) * sector, sector);
-      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: grassTexture(14), color: GROUND_TINT[z], roughness: 1 }));
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: grassTexture(14), color: this.theme.ground[z], roughness: 1 }));
       m.rotation.x = -Math.PI / 2;
       m.receiveShadow = true;
       s.add(m);
@@ -120,7 +122,7 @@ export class Explore3D {
     // the sandy plaza around the horn
     const plaza = new THREE.Mesh(
       new THREE.CircleGeometry(HORN_R, 64),
-      new THREE.MeshStandardMaterial({ map: grassTexture(4), color: GROUND_TINT.cornucopia, roughness: 1 }),
+      new THREE.MeshStandardMaterial({ map: grassTexture(4), color: this.theme.ground.cornucopia, roughness: 1 }),
     );
     plaza.rotation.x = -Math.PI / 2;
     plaza.position.y = 0.5;
@@ -156,7 +158,9 @@ export class Explore3D {
       pos.setXYZ(i, center.x + v.x, center.y + v.y, center.z + v.z);
     }
     tube.computeVertexNormals();
-    const gold = new THREE.MeshStandardMaterial({ color: 0xd4a017, metalness: 1, roughness: 0.28, side: THREE.DoubleSide });
+    const gold = this.theme.horn === "rubble"
+      ? new THREE.MeshStandardMaterial({ color: 0x6b6258, metalness: 0.2, roughness: 0.85, side: THREE.DoubleSide, flatShading: true })
+      : new THREE.MeshStandardMaterial({ color: 0xd4a017, metalness: 1, roughness: 0.28, side: THREE.DoubleSide });
     const horn = new THREE.Mesh(tube, gold);
     horn.castShadow = horn.receiveShadow = true;
     horn.rotation.y = 0.5;
@@ -237,6 +241,22 @@ export class Explore3D {
     );
     this.field.position.y = 130;
     s.add(this.field);
+
+    if (this.theme.wall === "stands") {
+      // The stadium: tiers of crumbling concrete seating all the way round.
+      const concrete = new THREE.MeshStandardMaterial({ color: 0x8a857c, roughness: 0.95, side: THREE.DoubleSide, flatShading: true });
+      for (let i = 0; i < 6; i++) {
+        const r = ARENA_R + 20 + i * 70;
+        const tier = new THREE.Mesh(new THREE.CylinderGeometry(r + 70, r + 70, 40, 72, 1, true), concrete);
+        tier.position.y = 20 + i * 40;
+        tier.receiveShadow = true;
+        s.add(tier);
+        const top = new THREE.Mesh(new THREE.RingGeometry(r, r + 70, 72), concrete);
+        top.rotation.x = -Math.PI / 2;
+        top.position.y = 40 + i * 40;
+        s.add(top);
+      }
+    }
   }
 
   // Same far-off scenery as the fight scene: mountains, and stars and a moon at night.
