@@ -20,6 +20,7 @@ import {
   DISTRICT_COLORS, ITEMS, POISON_DAMAGE, ZONES, phaseEndsAt, phaseLabel,
   type Game, type ItemId, type Tribute, type WeaponId, type Zone,
 } from "@/lib/game";
+import { Icon } from "@/components/icons";
 import {
   ActionPad, InventoryBar, Joystick, LandscapeGate, SPRINT_AFTER_MS, useIsTouch,
 } from "@/components/controls/touch-controls";
@@ -165,8 +166,9 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
 
   const [inv, setInv] = useState<ItemId[]>(me.inventory);
   const invRef = useRef<ItemId[]>(me.inventory);
-  const [sel, setSel] = useState<number>(-1);
-  const selRef = useRef(-1);
+  const initialSel = me.inventory.length ? Math.max(0, me.inventory.findIndex(isWeapon)) : -1;
+  const [sel, setSel] = useState<number>(initialSel);
+  const selRef = useRef(initialSel);
   const [hud, setHud] = useState({ hp: me.health, hunger: me.hunger, stamina: 100, zone: (me.location ?? "cornucopia") as Zone, near: null as string | null, burning: false, cloak: false, target: null as string | null, ally: null as string | null });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [restored, setRestored] = useState(false);
@@ -226,12 +228,22 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
     return () => clearInterval(id);
   }, [save]);
 
+  // Something is always selected while you carry anything: the item you
+  // had, or (if it's gone) your first weapon, else the first item.
   const setInventory = useCallback((next: ItemId[]) => {
+    const prev = invRef.current;
+    const was = prev[selRef.current];
     invRef.current = next;
     setInv(next);
-    if (selRef.current >= next.length) {
-      selRef.current = next.length - 1;
-      setSel(next.length - 1);
+    let k = selRef.current;
+    if (was && next[k] !== was) k = next.indexOf(was);
+    const firstWeapon = next.findIndex(isWeapon);
+    // Holding something that isn't a weapon and just got your first weapon? Take it in hand.
+    if (k >= 0 && next[k] && !isWeapon(next[k]) && firstWeapon >= 0 && !prev.some(isWeapon)) k = firstWeapon;
+    if (k < 0 || k >= next.length) k = next.length ? (firstWeapon >= 0 ? firstWeapon : 0) : -1;
+    if (k !== selRef.current) {
+      selRef.current = k;
+      setSel(k);
     }
   }, []);
 
@@ -447,10 +459,11 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
     p.jumpT = JUMP_TIME;
   }, []);
 
+  // Picking a slot always selects it; there's no deselecting into empty hands.
   const select = useCallback((i: number) => {
-    const next = selRef.current === i ? -1 : i;
-    selRef.current = next;
-    setSel(next);
+    if (i < 0 || i >= invRef.current.length) return;
+    selRef.current = i;
+    setSel(i);
   }, []);
 
   // Before asking a player to be allies, put it in your map report so the
@@ -1005,7 +1018,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
 
   const slots = inv.map((item, i) => ({
     key: String(i),
-    emoji: ITEMS[item].emoji,
+    item,
     name: ITEMS[item].name,
     note: item === "cloak" && hud.cloak ? "worn" : undefined,
     burning: hud.burning,
@@ -1025,22 +1038,22 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       <LandscapeGate active={touch && full} />
 
       {/* HUD */}
-      <div className="absolute top-2 left-2 flex flex-col gap-1 pointer-events-none w-44 sm:w-52">
-        <div className="text-[11px] uppercase tracking-widest text-amber-300 font-bold drop-shadow">
+      <div className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none w-48 sm:w-56 rounded-xl bg-black/40 backdrop-blur-md border border-white/10 px-3 py-2.5">
+        <div className="text-[10px] uppercase tracking-[0.18em] text-amber-200/90 font-semibold leading-tight">
           {phaseLabel(game.phase, game.day)} · {arenaTheme(game.id).zoneNames[hud.zone]}
-          {world.eventZones.includes(hud.zone) && world.eventTitle ? ` · ⚠️ ${world.eventTitle}` : ""}
+          {world.eventZones.includes(hud.zone) && world.eventTitle ? <span className="text-orange-300"> · {world.eventTitle}</span> : null}
         </div>
-        <HudBar icon="❤️" value={hud.hp} color={hud.hp > 60 ? "#22c55e" : hud.hp > 30 ? "#eab308" : "#ef4444"} />
-        <HudBar icon="🍖" value={100 - hud.hunger} color="#f59e0b" />
-        <HudBar icon="⚡" value={hud.stamina} color="#38bdf8" />
+        <HudBar label="Health" value={hud.hp} color={hud.hp > 60 ? "#7cc47f" : hud.hp > 30 ? "#e0b84f" : "#e2574c"} />
+        <HudBar label="Food" value={100 - hud.hunger} color="#d9a05b" />
+        <HudBar label="Stamina" value={hud.stamina} color="#86b6dc" />
       </div>
 
       <div className="absolute top-2 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none w-[min(90%,26rem)] mt-16 sm:mt-0">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`text-sm font-semibold px-3 py-1.5 rounded-xl shadow-lg animate-[fade-up_0.3s_ease-out] text-center ${
-              t.tone === "good" ? "bg-emerald-900/90 text-emerald-100" : t.tone === "bad" ? "bg-red-900/90 text-red-100" : "bg-zinc-900/90 text-gray-100"
+            className={`text-sm font-medium px-3.5 py-1.5 rounded-lg shadow-lg animate-[fade-up_0.3s_ease-out] text-center backdrop-blur-md border-l-2 ${
+              t.tone === "good" ? "bg-black/60 border-emerald-400 text-emerald-50" : t.tone === "bad" ? "bg-black/60 border-red-400 text-red-50" : "bg-black/60 border-white/40 text-gray-100"
             }`}
           >
             {t.text}
@@ -1049,14 +1062,14 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         {saveError && <div className="text-xs bg-red-950/90 text-red-200 px-2 py-1 rounded">{saveError}</div>}
       </div>
 
-      <div className="absolute right-2 flex flex-col items-end gap-2" style={{ top: 172 }}>
+      <div className="absolute right-3 flex flex-col items-end gap-2" style={{ top: 178 }}>
         <MapClock game={game} serverOffset={serverOffset} />
         <button
           type="button"
           onClick={() => setFull((f) => !f)}
-          className="px-3 py-1.5 rounded-full text-xs font-bold bg-black/60 border-2 border-white/30 text-white"
+          className="px-3 py-1.5 rounded-full text-xs font-medium bg-black/45 backdrop-blur-md border border-white/15 text-white/90 hover:bg-black/60"
         >
-          {full ? "📜 Feed" : "⛶ Full screen"}
+          {full ? "Show feed" : "Full screen"}
         </button>
       </div>
 
@@ -1064,9 +1077,10 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         <button
           type="button"
           onClick={() => setTalkTo(nearT.id)}
-          className="absolute left-1/2 -translate-x-1/2 bottom-36 px-4 py-2 rounded-full bg-zinc-900/90 border-2 border-amber-400 text-white font-bold text-sm"
+          className="absolute left-1/2 -translate-x-1/2 bottom-36 px-4 py-2 rounded-full bg-black/55 backdrop-blur-md border border-amber-300/60 text-white font-medium text-sm hover:bg-black/70"
         >
-          💬 Talk to {nearT.name}{me.ally_id === nearT.id ? " 🤝" : ""}{touch ? "" : " (T)"}
+          Talk to {nearT.name}{me.ally_id === nearT.id ? " (ally)" : ""}
+          {touch ? "" : <kbd className="ml-2 px-1.5 py-0.5 rounded bg-white/10 text-[11px] text-white/70">T</kbd>}
         </button>
       )}
       {talkPeer && (
@@ -1094,17 +1108,17 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
           />
           <ActionPad
             right={{
-              icon: selected ? ITEMS[selected].emoji : "✊", label: useLabel, tone: "red",
+              icon: <Icon name={selected ?? "fists"} size={28} />, label: useLabel, tone: "red",
               onPress: (d) => d && doUse(),
             }}
-            left={{ icon: "👊", label: "Hit", tone: "gold", onPress: (d) => d && doHit() }}
-            top={{ icon: selected && isWeapon(selected) ? ITEMS[selected].emoji : "🎯", label: "Throw", tone: "blue", onPress: (d) => d && doThrow(), disabled: !selected || !isWeapon(selected) }}
-            bottom={{ icon: "⤴️", label: "Jump", tone: "green", onPress: (d) => d && doJump() }}
+            left={{ icon: <Icon name="hit" size={28} />, label: "Hit", tone: "gold", onPress: (d) => d && doHit() }}
+            top={{ icon: <Icon name="throw" size={22} />, label: "Throw", tone: "blue", onPress: (d) => d && doThrow(), disabled: !selected || !isWeapon(selected) }}
+            bottom={{ icon: <Icon name="jump" size={22} />, label: "Jump", tone: "green", onPress: (d) => d && doJump() }}
           />
         </div>
       ) : (
-        <div className="absolute bottom-[5.5rem] left-1/2 -translate-x-1/2 text-[11px] text-white/70 bg-black/50 rounded-full px-3 py-1 whitespace-nowrap pointer-events-none">
-          Move WASD · Sprint Shift (or keep moving) · Hit J · Use K · Throw I · Jump Space · Talk T · Items 1-6
+        <div className="absolute bottom-[6.75rem] left-1/2 -translate-x-1/2 text-[11px] text-white/60 bg-black/35 backdrop-blur-sm rounded-full px-3 py-1 whitespace-nowrap pointer-events-none">
+          WASD move · Shift sprint · J hit · K use · I throw · Space jump · T talk · 1–6 items
         </div>
       )}
 
@@ -1113,7 +1127,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         selected={sel >= 0 ? String(sel) : null}
         onSelect={(k) => select(Number(k))}
         capacity={MAX_ITEMS}
-        hint={hud.burning ? "🔥 You're on fire! Jump or run before your things burn!" : "Tap an item to select it · walk over loot to pick it up"}
+        hint={hud.burning ? "You're on fire! Jump or run before your things burn!" : "Bare hands · walk over loot to pick it up"}
       />
 
       {!restored && <div className="absolute inset-0 bg-black flex items-center justify-center text-gray-400">Entering the arena…</div>}
@@ -1121,12 +1135,16 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
   );
 }
 
-function HudBar({ icon, value, color }: { icon: string; value: number; color: string }) {
+function HudBar({ label, value, color }: { label: string; value: number; color: string }) {
+  const v = Math.max(0, Math.min(100, value));
   return (
-    <div className="flex items-center gap-1.5">
-      <span className="text-xs w-4">{icon}</span>
-      <div className="flex-1 h-2.5 rounded-full bg-black/60 border border-white/20 overflow-hidden">
-        <div className="h-full rounded-full transition-[width] duration-200" style={{ width: `${Math.max(0, Math.min(100, value))}%`, background: color }} />
+    <div>
+      <div className="flex justify-between text-[10px] uppercase tracking-wider text-white/60 leading-none mb-1">
+        <span>{label}</span>
+        <span className="tabular-nums text-white/80">{Math.round(v)}</span>
+      </div>
+      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+        <div className="h-full rounded-full transition-[width] duration-200" style={{ width: `${v}%`, background: color }} />
       </div>
     </div>
   );
@@ -1141,10 +1159,9 @@ function MapClock({ game, serverOffset }: { game: Game; serverOffset: number }) 
   const ends = phaseEndsAt(game);
   if (!ends) return null;
   const left = Math.max(0, Math.round((ends - (now + serverOffset)) / 1000));
-  const icon = game.phase === "night" ? "🌙" : game.phase === "bloodbath" ? "⚔️" : "☀️";
   return (
-    <div className="px-3 py-1.5 rounded-full text-xs font-bold bg-black/60 border-2 border-white/30 text-white tabular-nums pointer-events-none">
-      {icon} {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} {game.phase === "night" ? "to dawn" : "to nightfall"}
+    <div className="px-3 py-1.5 rounded-full text-xs font-medium bg-black/45 backdrop-blur-md border border-white/15 text-white/90 tabular-nums pointer-events-none">
+      <span className="text-amber-200">{Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</span> {game.phase === "night" ? "to dawn" : "to nightfall"}
     </div>
   );
 }

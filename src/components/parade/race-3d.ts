@@ -3,7 +3,7 @@
 // the district's tributes standing in it, waving. Browser only. Metres.
 
 import * as THREE from "three";
-import { Human, addLighting, glowMat, makeRenderer } from "@/lib/three/kit";
+import { Human, addLighting, dirtTexture, glowMat, grassTexture, makeRenderer } from "@/lib/three/kit";
 import { DISTRICT_COLORS, type Tribute } from "@/lib/game";
 import { FINISH_S, LANE_MAX, LAP, RADIUS, STRAIGHT, raceAt, trackPoint, type Race } from "@/lib/parade/race";
 
@@ -69,7 +69,7 @@ export class Race3D {
 
   constructor(canvas: HTMLCanvasElement, private race: Race, tributes: Tribute[]) {
     this.renderer = makeRenderer(canvas);
-    addLighting(this.scene, "dusk", 120);
+    addLighting(this.scene, "dusk", 120, this.renderer);
     this.scene.fog = new THREE.Fog(0xf0b878, 200, 700);
     this.buildStadium();
     const coats = ["#3b2416", "#6b3e1f", "#1a1a1a", "#e8e2d6", "#8a5a33", "#555"];
@@ -158,15 +158,16 @@ export class Race3D {
       g.rotateX(Math.PI / 2);
       return g;
     };
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200), std("#8c7b62", 1));
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200), new THREE.MeshStandardMaterial({ map: dirtTexture(140), color: "#c4bcae", roughness: 1 }));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.02;
     ground.receiveShadow = true;
     s.add(ground);
-    const track = new THREE.Mesh(ring(RADIUS - LANE_MAX - 1.5, RADIUS + LANE_MAX + 1.5), std("#c9a874", 1));
+    // shape UVs are in metres, so these repeats give one tile every few metres
+    const track = new THREE.Mesh(ring(RADIUS - LANE_MAX - 1.5, RADIUS + LANE_MAX + 1.5), new THREE.MeshStandardMaterial({ map: dirtTexture(0.16), color: "#f0d9b5", roughness: 1 }));
     track.receiveShadow = true;
     s.add(track);
-    const infield = new THREE.Mesh(ring(0, RADIUS - LANE_MAX - 1.5), std("#4f7d3a", 1));
+    const infield = new THREE.Mesh(ring(0, RADIUS - LANE_MAX - 1.5), new THREE.MeshStandardMaterial({ map: grassTexture(0.08), color: "#b5c49a", roughness: 1 }));
     infield.position.y = 0.01;
     infield.receiveShadow = true;
     s.add(infield);

@@ -5,7 +5,7 @@
 
 import * as THREE from "three";
 import { ARENA_W, type FightState } from "@/lib/fight/sim";
-import { Human, addLighting, forest, grassTexture, makeRenderer, rocks } from "@/lib/three/kit";
+import { Human, addLighting, dirtTexture, fbm, forest, grassTexture, grassTufts, makeRenderer, mountains, rocks } from "@/lib/three/kit";
 import type { Backdrop } from "./scene";
 
 const VIEW_W = 960;
@@ -30,12 +30,12 @@ export class Fight3D {
     const dist = VIEW_H / 2 / Math.tan(THREE.MathUtils.degToRad(FOV / 2));
     this.camera.position.set(VIEW_W / 2, VIEW_H / 2, dist);
     this.camera.lookAt(VIEW_W / 2, VIEW_H / 2, 0);
-    const { sun } = addLighting(this.scene, backdrop === "night" ? "night" : backdrop === "bloodbath" ? "dusk" : "day", 700);
+    const { sun } = addLighting(this.scene, backdrop === "night" ? "night" : backdrop === "bloodbath" ? "dusk" : "day", 700, this.renderer);
     sun.position.set(VIEW_W / 2 - 500, 1200, 900);
     sun.target.position.set(VIEW_W / 2, FLOOR, 0);
-    this.scene.fog = new THREE.Fog((this.scene.fog as THREE.Fog).color, 2500, 11000);
+    this.scene.fog = new THREE.Fog((this.scene.fog as THREE.Fog).color, 2600, 13000);
     if (backdrop === "night") {
-      const torch = new THREE.PointLight(0xffc27a, 4, 1600, 1);
+      const torch = new THREE.PointLight(0xffb870, 900, 1600, 1);
       torch.position.set(VIEW_W / 2, 420, 300);
       this.scene.add(torch);
     }
@@ -49,72 +49,116 @@ export class Fight3D {
 
   private buildArena(backdrop: Backdrop) {
     const s = this.scene;
+    const night = backdrop === "night";
+    // Ground that rolls gently into hills behind the fighters.
+    const W = 9000, D = 6000;
+    const gGeo = new THREE.PlaneGeometry(W, D, 150, 100);
+    gGeo.rotateX(-Math.PI / 2);
+    const gp = gGeo.attributes.position;
+    for (let i = 0; i < gp.count; i++) {
+      const x = gp.getX(i), z = gp.getZ(i) - 2000; // world z of this vertex
+      const back = Math.max(0, Math.min(1, (-z - 500) / 1800));
+      gp.setY(i, (fbm(x * 0.0007, z * 0.0007, 3, 4) - 0.35) * 520 * back * back);
+    }
+    gGeo.computeVertexNormals();
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(9000, 6000),
+      gGeo,
       new THREE.MeshStandardMaterial({
-        map: grassTexture(40),
-        color: backdrop === "bloodbath" ? 0xc9b48a : 0x8fb36a,
+        map: grassTexture(34),
+        color: backdrop === "bloodbath" ? 0xcab994 : 0xb7bfa2,
         roughness: 1,
       }),
     );
-    ground.rotation.x = -Math.PI / 2;
     ground.position.set(VIEW_W / 2, FLOOR, -2000);
     ground.receiveShadow = true;
     s.add(ground);
-    // packed-dirt fighting strip
+    // packed-dirt fighting strip, soft at the edges
     const strip = new THREE.Mesh(
-      new THREE.PlaneGeometry(VIEW_W - MARGIN * 2 + 120, 220),
-      new THREE.MeshStandardMaterial({ map: grassTexture(6), color: 0x9c8462, roughness: 1 }),
+      new THREE.PlaneGeometry(VIEW_W - MARGIN * 2 + 260, 240),
+      new THREE.MeshStandardMaterial({ map: dirtTexture(5), color: 0xffffff, roughness: 1, alphaMap: edgeFade(), transparent: true, depthWrite: false }),
     );
+    (strip.material as THREE.MeshStandardMaterial).map!.repeat.set(5, 1.4);
     strip.rotation.x = -Math.PI / 2;
     strip.position.set(VIEW_W / 2, FLOOR + 0.5, 0);
     strip.receiveShadow = true;
     s.add(strip);
 
-    // trees: a few rows going back into the distance
+    // trees: a few rows going back into the distance, thinner near the fight
     const trees: { x: number; z: number; r: number }[] = [];
     let k = 1;
     const rnd = () => ((k = (k * 16807) % 2147483647) / 2147483647);
-    for (let z = -260; z > -3200; z -= 140 + rnd() * 120) {
-      for (let x = -1500; x < VIEW_W + 1500; x += 70 + rnd() * 120) {
-        if (z > -500 && x > 150 && x < VIEW_W - 150 && rnd() < 0.7) continue;
-        trees.push({ x, z: z - rnd() * 80, r: 45 + rnd() * 40 });
+    const groundY = (x: number, z: number) => {
+      const back = Math.max(0, Math.min(1, (-z - 500) / 1800));
+      return (fbm((x - VIEW_W / 2) * 0.0007, z * 0.0007, 3, 4) - 0.35) * 520 * back * back;
+    };
+    for (let z = -300; z > -3400; z -= 110 + rnd() * 110) {
+      for (let x = -1600; x < VIEW_W + 1600; x += 60 + rnd() * 110) {
+        if (z > -600 && x > 100 && x < VIEW_W - 100 && rnd() < 0.75) continue;
+        if (fbm(x * 0.002, z * 0.002, 7, 2) < 0.4) continue; // clearings
+        trees.push({ x, z: z - rnd() * 80, r: 40 + rnd() * 45 });
       }
     }
     const f = forest(trees, "pine");
+    // sit each tree on the hills: forest() builds them at y = 0, so shift per tree
+    const tmp = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    for (const child of f.children) {
+      const im = child as THREE.InstancedMesh;
+      for (let i = 0; i < im.count; i++) {
+        im.getMatrixAt(i, tmp);
+        const t = trees[i];
+        pos.setFromMatrixPosition(tmp);
+        tmp.setPosition(pos.x, pos.y + groundY(t.x, t.z), pos.z);
+        im.setMatrixAt(i, tmp);
+      }
+      im.instanceMatrix.needsUpdate = true;
+    }
     f.position.y = FLOOR;
     s.add(f);
-    const stones = rocks(Array.from({ length: 14 }, () => ({ x: -200 + rnd() * (VIEW_W + 400), z: -120 - rnd() * 300, r: 10 + rnd() * 24 })));
+    const stones = rocks(Array.from({ length: 16 }, () => ({ x: -200 + rnd() * (VIEW_W + 400), z: -140 - rnd() * 320, r: 8 + rnd() * 22 })));
     stones.position.y = FLOOR;
     s.add(stones);
 
-    // mountains on the horizon
-    const mtn = new THREE.MeshStandardMaterial({ color: backdrop === "night" ? 0x1c2540 : 0x6d7f8f, roughness: 1, flatShading: true });
-    for (let i = 0; i < 9; i++) {
-      const h = 900 + rnd() * 900;
-      const m = new THREE.Mesh(new THREE.ConeGeometry(900 + rnd() * 500, h, 7), mtn);
-      m.position.set(-2500 + i * 750, FLOOR + h / 2 - 40, -5200 - rnd() * 600);
-      s.add(m);
+    // grass clumps everywhere except the dirt strip
+    const tint = backdrop === "bloodbath" ? ["#8c8a5a", "#9a9462", "#7d7d52"] : ["#5d6e3c", "#6b7a44", "#52633a", "#7a8050"];
+    const tufts: { x: number; z: number; s: number; c: string }[] = [];
+    for (let i = 0; i < 4200; i++) {
+      const x = -900 + rnd() * (VIEW_W + 1800);
+      const z = 320 - Math.pow(rnd(), 1.6) * 1400;
+      if (Math.abs(z) < 135 && x > MARGIN - 160 && x < VIEW_W - MARGIN + 160) continue;
+      if (z > 135 && rnd() < 0.5) continue;
+      tufts.push({ x, z, s: (z > 0 ? 8 : 12) + rnd() * 16, c: tint[Math.floor(rnd() * tint.length)] });
     }
+    const grass = grassTufts(tufts);
+    grass.position.y = FLOOR;
+    s.add(grass);
+
+    // mountains on the horizon
+    const peaks = Array.from({ length: 10 }, (_, i) => ({
+      x: -3200 + i * 820 + rnd() * 300, z: -5600 - rnd() * 900, r: 1300 + rnd() * 700, h: 1300 + rnd() * 1100,
+    }));
+    const m = mountains(peaks, night);
+    m.position.y = FLOOR - 60;
+    s.add(m);
 
     if (backdrop === "bloodbath") {
       const horn = new THREE.Mesh(
-        new THREE.ConeGeometry(150, 520, 40, 1, true),
-        new THREE.MeshStandardMaterial({ color: 0xd4a017, metalness: 1, roughness: 0.3, side: THREE.DoubleSide }),
+        new THREE.ConeGeometry(150, 520, 48, 1, true),
+        new THREE.MeshStandardMaterial({ color: 0xc9971a, metalness: 1, roughness: 0.32, side: THREE.DoubleSide }),
       );
       horn.rotation.z = Math.PI / 2 + 0.25;
       horn.position.set(VIEW_W / 2, FLOOR + 130, -900);
       horn.castShadow = true;
       s.add(horn);
     }
-    if (backdrop === "night") {
+    if (night) {
       const stars = new THREE.BufferGeometry();
       const pts: number[] = [];
-      for (let i = 0; i < 400; i++) pts.push(-4000 + rnd() * 9000, 600 + rnd() * 3000, -6000);
+      for (let i = 0; i < 600; i++) pts.push(-5000 + rnd() * 11000, 900 + rnd() * 3200, -6800);
       stars.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-      s.add(new THREE.Points(stars, new THREE.PointsMaterial({ color: 0xffffff, size: 6, fog: false })));
-      const moon = new THREE.Mesh(new THREE.SphereGeometry(160, 24, 16), new THREE.MeshBasicMaterial({ color: 0xf8f4e3, fog: false }));
-      moon.position.set(2600, 2600, -6000);
+      s.add(new THREE.Points(stars, new THREE.PointsMaterial({ color: 0xdfe6ff, size: 3, sizeAttenuation: false, fog: false })));
+      const moon = new THREE.Mesh(new THREE.SphereGeometry(140, 24, 16), new THREE.MeshBasicMaterial({ color: 0xf3efe0, fog: false }));
+      moon.position.set(2600, 2600, -6500);
       s.add(moon);
     }
   }
@@ -154,4 +198,30 @@ export class Fight3D {
     this.disposed = true;
     this.renderer.dispose();
   }
+}
+
+// A mask that fades a strip out at its long edges and ends.
+let fade: THREE.Texture | null = null;
+function edgeFade() {
+  if (fade) return fade;
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 128;
+  const c = cv.getContext("2d")!;
+  const gx = c.createLinearGradient(0, 0, 128, 0);
+  gx.addColorStop(0, "#000");
+  gx.addColorStop(0.12, "#fff");
+  gx.addColorStop(0.88, "#fff");
+  gx.addColorStop(1, "#000");
+  c.fillStyle = gx;
+  c.fillRect(0, 0, 128, 128);
+  c.globalCompositeOperation = "multiply";
+  const gy = c.createLinearGradient(0, 0, 0, 128);
+  gy.addColorStop(0, "#000");
+  gy.addColorStop(0.28, "#fff");
+  gy.addColorStop(0.72, "#fff");
+  gy.addColorStop(1, "#000");
+  c.fillStyle = gy;
+  c.fillRect(0, 0, 128, 128);
+  fade = new THREE.CanvasTexture(cv);
+  return fade;
 }

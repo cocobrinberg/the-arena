@@ -79,7 +79,7 @@ export class Reaping3D {
 
   constructor(canvas: HTMLCanvasElement, tributes: Tribute[]) {
     this.renderer = makeRenderer(canvas);
-    addLighting(this.scene, "overcast", 30);
+    addLighting(this.scene, "overcast", 30, this.renderer);
     this.scene.fog = new THREE.Fog(0xb9bcbb, 35, 120);
     this.buildSquare();
 

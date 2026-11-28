@@ -4,7 +4,9 @@
 // joystick under the left thumb (hold it pushed to sprint), four round
 // action buttons under the right thumb, and an inventory bar along the bottom.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ItemId } from "@/lib/game";
+import { Icon } from "@/components/icons";
 
 export const SPRINT_AFTER_MS = 550;
 
@@ -131,9 +133,10 @@ export function Joystick({
           style={{
             width: R * 2 + 28,
             height: R * 2 + 28,
-            background: "radial-gradient(circle at 50% 45%, rgba(255,255,255,0.10), rgba(255,255,255,0.03) 60%, rgba(0,0,0,0.12))",
-            border: `3px solid ${sprint ? "rgba(251,146,60,0.9)" : "rgba(255,255,255,0.35)"}`,
-            boxShadow: sprint ? "0 0 24px rgba(251,146,60,0.6), inset 0 0 18px rgba(251,146,60,0.35)" : "inset 0 0 18px rgba(0,0,0,0.4)",
+            background: "rgba(14,14,16,0.35)",
+            backdropFilter: "blur(6px)",
+            border: `1.5px solid ${sprint ? "rgba(252,211,77,0.85)" : "rgba(255,255,255,0.25)"}`,
+            boxShadow: sprint ? "0 0 18px rgba(252,211,77,0.3)" : "none",
           }}
         >
           {/* direction arrow around the rim */}
@@ -148,10 +151,9 @@ export function Joystick({
                   right: -4,
                   width: 0,
                   height: 0,
-                  borderTop: "12px solid transparent",
-                  borderBottom: "12px solid transparent",
-                  borderLeft: `16px solid ${sprint ? "#fb923c" : "#fde68a"}`,
-                  filter: "drop-shadow(0 0 4px rgba(0,0,0,0.6))",
+                  borderTop: "9px solid transparent",
+                  borderBottom: "9px solid transparent",
+                  borderLeft: `12px solid ${sprint ? "rgba(252,211,77,0.9)" : "rgba(255,255,255,0.75)"}`,
                 }}
               />
             </div>
@@ -163,13 +165,12 @@ export function Joystick({
               width: 62,
               height: 62,
               transform: `translate(calc(-50% + ${knob.x}px), calc(-50% + ${knob.y}px))`,
-              background: sprint
-                ? "radial-gradient(circle at 35% 30%, #fed7aa, #f97316 55%, #9a3412)"
-                : "radial-gradient(circle at 35% 30%, #ffffff, #d4d4d8 55%, #71717a)",
-              boxShadow: "0 6px 14px rgba(0,0,0,0.5), inset 0 -4px 8px rgba(0,0,0,0.25)",
+              background: sprint ? "rgba(252,211,77,0.6)" : "rgba(255,255,255,0.4)",
+              border: "1.5px solid rgba(255,255,255,0.65)",
+              boxShadow: "0 4px 12px rgba(0,0,0,0.35)",
             }}
           >
-            {sprint && <span className="text-[10px] font-black text-white tracking-wider drop-shadow">SPRINT</span>}
+            {sprint && <span className="text-[9px] font-bold text-black/70 tracking-widest">RUN</span>}
           </div>
         </div>
       </div>
@@ -180,23 +181,24 @@ export function Joystick({
 // ----------------------------------------------------------- action pad
 
 export type PadButtonSpec = {
-  icon: string;
+  icon: ReactNode;
   label: string;
   onPress: (down: boolean) => void;
   tone?: "gold" | "red" | "blue" | "green";
   disabled?: boolean;
 };
 
+// Accent colours, kept muted so the buttons don't fight the picture.
 const TONES = {
-  gold: ["#fde68a", "#f59e0b", "#92400e"],
-  red: ["#fecaca", "#ef4444", "#7f1d1d"],
-  blue: ["#bfdbfe", "#3b82f6", "#1e3a8a"],
-  green: ["#bbf7d0", "#22c55e", "#14532d"],
+  gold: "#e7c27a",
+  red: "#ec8f80",
+  blue: "#97bfe6",
+  green: "#a3cf9f",
 } as const;
 
 function RoundButton({ spec, size }: { spec: PadButtonSpec; size: number }) {
   const [down, setDown] = useState(false);
-  const [hi, mid, lo] = TONES[spec.tone ?? "gold"];
+  const accent = TONES[spec.tone ?? "gold"];
   const set = (d: boolean) => {
     setDown(d);
     spec.onPress(d);
@@ -214,24 +216,22 @@ function RoundButton({ spec, size }: { spec: PadButtonSpec; size: number }) {
       onPointerUp={() => set(false)}
       onPointerCancel={() => set(false)}
       onContextMenu={(e) => e.preventDefault()}
-      className="relative rounded-full flex flex-col items-center justify-center select-none touch-none pointer-events-auto disabled:opacity-40"
+      className="relative rounded-full flex flex-col items-center justify-center gap-1 select-none touch-none pointer-events-auto disabled:opacity-35 backdrop-blur-md"
       style={{
         width: size,
         height: size,
-        transform: down ? "scale(0.92)" : "scale(1)",
-        transition: "transform 60ms",
-        background: `radial-gradient(circle at 35% 28%, ${hi}, ${mid} 55%, ${lo})`,
-        border: "3px solid rgba(255,255,255,0.55)",
-        boxShadow: down
-          ? `0 0 22px ${mid}, inset 0 4px 10px rgba(0,0,0,0.35)`
-          : "0 6px 14px rgba(0,0,0,0.55), inset 0 -5px 10px rgba(0,0,0,0.25)",
-        opacity: down ? 0.8 : 0.5,
+        transform: down ? "scale(0.93)" : "scale(1)",
+        transition: "transform 70ms, background 70ms",
+        color: accent,
+        background: down ? "rgba(255,255,255,0.22)" : "rgba(14,14,16,0.5)",
+        border: `1.5px solid ${down ? accent : "rgba(255,255,255,0.28)"}`,
+        boxShadow: "0 4px 14px rgba(0,0,0,0.35)",
       }}
     >
-      <span className="leading-none drop-shadow" style={{ fontSize: size * 0.36 }}>{spec.icon}</span>
+      <span className="leading-none flex items-center justify-center">{spec.icon}</span>
       <span
-        className="font-black uppercase text-white leading-none mt-0.5 tracking-wide"
-        style={{ fontSize: Math.max(9, size * 0.14), textShadow: "0 1px 2px rgba(0,0,0,0.8)" }}
+        className="font-semibold uppercase text-white/85 leading-none tracking-[0.08em]"
+        style={{ fontSize: Math.max(9, size * 0.13) }}
       >
         {spec.label}
       </span>
@@ -243,10 +243,10 @@ function RoundButton({ spec, size }: { spec: PadButtonSpec; size: number }) {
 export function ActionPad({
   right, left, top, bottom,
 }: { right: PadButtonSpec; left: PadButtonSpec; top: PadButtonSpec; bottom: PadButtonSpec }) {
-  const big = 76;
-  const small = 64;
+  const big = 74;
+  const small = 60;
   return (
-    <div className="absolute right-3 bottom-16 sm:right-6 w-[220px] h-[200px] pointer-events-none">
+    <div className="absolute right-3 bottom-24 sm:right-6 w-[210px] h-[190px] pointer-events-none">
       <div className="absolute right-0 top-1/2 -translate-y-1/2"><RoundButton spec={right} size={big} /></div>
       <div className="absolute left-0 top-1/2 -translate-y-1/2"><RoundButton spec={left} size={big} /></div>
       <div className="absolute left-1/2 top-0 -translate-x-1/2"><RoundButton spec={top} size={small} /></div>
@@ -259,34 +259,43 @@ export function ActionPad({
 
 export type InvSlot = {
   key: string;
-  emoji: string;
+  item: ItemId;
   name: string;
   note?: string; // small tag, e.g. "x2" or "worn"
   dim?: boolean; // can't be used right now
   burning?: boolean;
 };
 
+// A hotbar: numbered slots, the selected one lit, its name above. With
+// `inline` it sits in the page flow instead of floating over the game.
 export function InventoryBar({
-  slots, selected, onSelect, capacity = 6, hint,
+  slots, selected, onSelect, capacity = 6, hint, inline = false,
 }: {
   slots: InvSlot[];
   selected: string | null;
   onSelect: (key: string) => void;
   capacity?: number;
   hint?: string;
+  inline?: boolean;
 }) {
   const empty = Math.max(0, capacity - slots.length);
   const current = slots.find((s) => s.key === selected);
   return (
-    <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none max-w-[calc(100%-1rem)]">
-      <div className="text-[11px] font-bold text-white/90 bg-black/30 rounded-full px-3 py-0.5 whitespace-nowrap">
-        {current ? `${current.emoji} ${current.name}${current.note ? ` · ${current.note}` : ""}` : hint ?? "Tap an item to select it"}
+    <div
+      className={`${inline ? "relative" : "absolute bottom-3 left-1/2 -translate-x-1/2"} flex flex-col items-center gap-1.5 pointer-events-none max-w-[calc(100%-1rem)]`}
+    >
+      <div className="text-[12px] font-medium bg-black/45 backdrop-blur-sm rounded-full px-3 py-0.5 whitespace-nowrap tracking-wide">
+        {current ? (
+          <>
+            <span className="text-amber-200">{current.name}</span>
+            {current.note ? <span className="text-white/55"> · {current.note}</span> : null}
+          </>
+        ) : (
+          <span className="text-white/60">{hint ?? "Empty-handed"}</span>
+        )}
       </div>
-      <div
-        className="flex gap-1.5 p-1.5 rounded-2xl pointer-events-auto"
-        style={{ background: "linear-gradient(180deg, rgba(24,24,27,0.35), rgba(0,0,0,0.45))", border: "2px solid rgba(255,255,255,0.15)" }}
-      >
-        {slots.map((s) => {
+      <div className="flex gap-1 p-1 rounded-xl pointer-events-auto bg-black/40 backdrop-blur-md border border-white/10 shadow-[0_6px_20px_rgba(0,0,0,0.35)]">
+        {slots.map((s, i) => {
           const on = s.key === selected;
           return (
             <button
@@ -296,30 +305,30 @@ export function InventoryBar({
                 e.preventDefault();
                 onSelect(s.key);
               }}
-              className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center text-2xl touch-none select-none ${
+              className={`relative w-12 h-12 rounded-lg flex items-center justify-center touch-none select-none transition-colors ${
                 s.burning ? "animate-pulse" : ""
-              }`}
+              } ${on ? "bg-white/15 text-amber-100" : "bg-white/[0.04] text-white/75 hover:bg-white/10"}`}
               style={{
-                background: on
-                  ? "radial-gradient(circle at 50% 30%, rgba(253,230,138,0.45), rgba(245,158,11,0.25))"
-                  : "rgba(255,255,255,0.04)",
-                border: on ? "2px solid #fbbf24" : s.burning ? "2px solid #f97316" : "2px solid rgba(255,255,255,0.12)",
-                boxShadow: on ? "0 0 12px rgba(251,191,36,0.6)" : "none",
-                opacity: s.dim ? 0.45 : 1,
+                boxShadow: on
+                  ? "inset 0 0 0 1.5px rgba(252,211,77,0.9), 0 0 14px rgba(252,211,77,0.25)"
+                  : s.burning ? "inset 0 0 0 1.5px #f97316" : "inset 0 0 0 1px rgba(255,255,255,0.08)",
+                opacity: s.dim ? 0.4 : 1,
               }}
               aria-label={s.name}
               aria-pressed={on}
+              title={s.name}
             >
-              <span className={s.burning ? "drop-shadow-[0_0_6px_#f97316]" : ""}>{s.emoji}</span>
-              {s.burning && <span className="absolute -top-2 -right-1 text-base">🔥</span>}
+              <Icon name={s.item} size={26} />
+              <span className="absolute top-0.5 left-1 text-[9px] font-semibold text-white/40 tabular-nums">{i + 1}</span>
+              {s.burning && <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-orange-500 shadow-[0_0_8px_#f97316]" />}
               {s.note && (
-                <span className="absolute bottom-0 right-0.5 text-[9px] font-black text-amber-200">{s.note}</span>
+                <span className="absolute bottom-0.5 right-1 text-[8px] font-bold uppercase text-amber-200/90">{s.note}</span>
               )}
             </button>
           );
         })}
         {Array.from({ length: empty }, (_, i) => (
-          <div key={`e${i}`} className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl border-2 border-dashed border-white/10" />
+          <div key={`e${i}`} className="w-12 h-12 rounded-lg bg-white/[0.02] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]" />
         ))}
       </div>
     </div>

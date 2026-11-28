@@ -66,26 +66,26 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
       this.drawBackdrop();
       this.g = this.add.graphics().setDepth(2);
       this.hud = this.add.graphics().setDepth(5);
-      const font = { fontFamily: "system-ui, sans-serif", fontStyle: "bold" };
+      const font = { fontFamily: "Inter, system-ui, sans-serif", fontStyle: "600" };
       ctl.view.f.forEach((f, i) => {
         this.names.push(
-          this.add.text(i === 0 ? 24 : VIEW_W - 24, 46, f.setup.name.toUpperCase(), { ...font, fontSize: "18px", color: "#ffffff" })
+          this.add.text(i === 0 ? 24 : VIEW_W - 24, 42, f.setup.name.toUpperCase(), { ...font, fontSize: "15px", color: "#ffffff", shadow: { offsetX: 0, offsetY: 1, color: "#000", blur: 4, fill: true } })
             .setOrigin(i === 0 ? 0 : 1, 0).setDepth(6),
         );
         this.weapons.push(
-          this.add.text(i === 0 ? 24 : VIEW_W - 24, 68, WEAPONS[f.setup.weapon].name, { ...font, fontSize: "12px", color: "#d4d4d8" })
+          this.add.text(i === 0 ? 24 : VIEW_W - 24, 61, WEAPONS[f.setup.weapon].name, { ...font, fontSize: "11px", color: "#e7e5e4", shadow: { offsetX: 0, offsetY: 1, color: "#000", blur: 3, fill: true } })
             .setOrigin(i === 0 ? 0 : 1, 0).setDepth(6),
         );
       });
       this.trail = [ctl.view.f[0].hp, ctl.view.f[1].hp];
-      this.timer = this.add.text(VIEW_W / 2, 18, "60", { ...font, fontSize: "30px", color: "#fbbf24" }).setOrigin(0.5, 0).setDepth(6);
+      this.timer = this.add.text(VIEW_W / 2, 14, "60", { ...font, fontSize: "26px", color: "#f5f0e6", shadow: { offsetX: 0, offsetY: 1, color: "#000", blur: 6, fill: true } }).setOrigin(0.5, 0).setDepth(6);
       this.banner = this.add.text(VIEW_W / 2, VIEW_H / 2 - 50, "", {
-        ...font, fontSize: "84px", color: "#fbbf24", stroke: "#000000", strokeThickness: 8,
+        ...font, fontStyle: "800", fontSize: "80px", color: "#f5efe0", stroke: "#1a1410", strokeThickness: 6, shadow: { offsetX: 0, offsetY: 4, color: "#000", blur: 18, fill: true },
       }).setOrigin(0.5).setDepth(10);
       this.sub = this.add.text(VIEW_W / 2, VIEW_H / 2 + 20, "", {
-        ...font, fontSize: "22px", color: "#ffffff", stroke: "#000000", strokeThickness: 5,
+        ...font, fontSize: "22px", color: "#ffffff", stroke: "#000000", strokeThickness: 3, shadow: { offsetX: 0, offsetY: 2, color: "#000", blur: 8, fill: true },
       }).setOrigin(0.5).setDepth(10);
-      this.youTag = this.add.text(0, 0, "YOU", { ...font, fontSize: "13px", color: "#fbbf24" }).setOrigin(0.5).setDepth(6).setVisible(!ctl.spectator);
+      this.youTag = this.add.text(0, 0, "YOU", { ...font, fontSize: "12px", color: "#fde68a", shadow: { offsetX: 0, offsetY: 1, color: "#000", blur: 3, fill: true } }).setOrigin(0.5).setDepth(6).setVisible(!ctl.spectator);
     }
 
     private drawBackdrop() {
@@ -345,8 +345,8 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
 
       if (i === ctl.me && !ctl.spectator) {
         this.youTag.setPosition(sx, gy - 140 + (f.fleeTimer > 0 ? -16 : 0));
-        g.fillStyle(0xfbbf24, 1);
-        g.fillTriangle(sx - 6, gy - 130, sx + 6, gy - 130, sx, gy - 122);
+        g.fillStyle(0xfde68a, 0.9);
+        g.fillTriangle(sx - 5, gy - 130, sx + 5, gy - 130, sx, gy - 123);
       }
     }
 
@@ -423,34 +423,45 @@ export function createFightScene(Phaser: typeof PhaserType, ctl: FightController
       const h = this.hud;
       h.clear();
       const v = ctl.view;
-      const barW = 360;
+      const barW = 340;
+      const barH = 12;
       v.f.forEach((f, i) => {
         this.trail[i] += (f.hp - this.trail[i]) * 0.06;
         if (this.trail[i] < f.hp) this.trail[i] = f.hp;
         const x = i === 0 ? 24 : VIEW_W - 24 - barW;
+        const y = 22;
         const pct = Math.max(0, f.hp) / 100;
         const trailPct = Math.max(0, this.trail[i]) / 100;
-        h.fillStyle(0x000000, 0.65);
-        h.fillRoundedRect(x - 3, 15, barW + 6, 26, 6);
-        h.fillStyle(0xffffff, 0.8);
-        if (i === 0) h.fillRect(x, 18, barW * trailPct, 20);
-        else h.fillRect(x + barW * (1 - trailPct), 18, barW * trailPct, 20);
-        const hpColor = pct > 0.5 ? 0x22c55e : pct > 0.25 ? 0xeab308 : 0xef4444;
+        // frame
+        h.fillStyle(0x000000, 0.45);
+        h.fillRoundedRect(x - 2, y - 2, barW + 4, barH + 4, 4);
+        h.lineStyle(1, 0xffffff, 0.22);
+        h.strokeRoundedRect(x - 2, y - 2, barW + 4, barH + 4, 4);
+        // the damage you just took, fading
+        h.fillStyle(0xf5e9d0, 0.55);
+        if (i === 0) h.fillRect(x, y, barW * trailPct, barH);
+        else h.fillRect(x + barW * (1 - trailPct), y, barW * trailPct, barH);
+        const hpColor = pct > 0.5 ? 0x7cc47f : pct > 0.25 ? 0xe0b84f : 0xe2574c;
         h.fillStyle(hpColor, 1);
-        if (i === 0) h.fillRect(x, 18, barW * pct, 20);
-        else h.fillRect(x + barW * (1 - pct), 18, barW * pct, 20);
+        if (i === 0) h.fillRect(x, y, barW * pct, barH);
+        else h.fillRect(x + barW * (1 - pct), y, barW * pct, barH);
+        h.fillStyle(0xffffff, 0.18);
+        if (i === 0) h.fillRect(x, y, barW * pct, barH * 0.4);
+        else h.fillRect(x + barW * (1 - pct), y, barW * pct, barH * 0.4);
         // stamina
         const st = f.stamina / 100;
-        h.fillStyle(0x000000, 0.6);
-        h.fillRect(i === 0 ? x : x + barW - 200, 88, 200, 6);
-        h.fillStyle(0x60a5fa, 1);
-        if (i === 0) h.fillRect(x, 88, 200 * st, 6);
-        else h.fillRect(x + barW - 200 * st, 88, 200 * st, 6);
-        this.names[i].setColor(i === ctl.me ? "#fbbf24" : "#ffffff");
+        const sw = 160;
+        const sx = i === 0 ? x : x + barW - sw;
+        h.fillStyle(0x000000, 0.45);
+        h.fillRect(sx, 82, sw, 4);
+        h.fillStyle(0x86b6dc, 1);
+        if (i === 0) h.fillRect(sx, 82, sw * st, 4);
+        else h.fillRect(sx + sw * (1 - st), 82, sw * st, 4);
+        this.names[i].setColor(i === ctl.me ? "#fde68a" : "#ffffff");
       });
       const left = Math.max(0, Math.ceil((MAX_TICKS - v.tick) / 60));
       this.timer.setText(String(left));
-      this.timer.setColor(left <= 10 ? "#ef4444" : "#fbbf24");
+      this.timer.setColor(left <= 10 ? "#f87171" : "#f5f0e6");
     }
   };
 }

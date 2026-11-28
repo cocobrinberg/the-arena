@@ -13,6 +13,7 @@ import {
 } from "@/lib/fight/sim";
 import { InputSource, KEYMAP, PRESS_KEYS, packHeld, unpackHeld } from "./input";
 import { ITEMS, type WeaponId } from "@/lib/game";
+import { Icon } from "@/components/icons";
 import { ActionPad, InventoryBar, Joystick, LandscapeGate, useIsTouch } from "@/components/controls/touch-controls";
 import { createFightScene, VIEW_H, VIEW_W, type Backdrop, type FightController } from "./scene";
 import { Fight3D } from "./fight-3d";
@@ -393,11 +394,11 @@ export default function FightArena(props: Props) {
             }}
           />
           <ActionPad
-            right={{ icon: ITEMS[weapon].emoji, label: weapon === "bow" ? "Shoot" : "Weapon", tone: "red", onPress: (d) => setKey("heavy", d) }}
-            left={{ icon: "👊", label: "Hit", tone: "gold", onPress: (d) => setKey("light", d) }}
-            top={{ icon: weapon === "fists" ? "🪨" : ITEMS[weapon].emoji, label: "Throw", tone: "blue", onPress: (d) => setKey("throw", d) }}
+            right={{ icon: <Icon name={weapon} size={28} />, label: weapon === "bow" ? "Shoot" : "Weapon", tone: "red", onPress: (d) => setKey("heavy", d) }}
+            left={{ icon: <Icon name="hit" size={28} />, label: "Hit", tone: "gold", onPress: (d) => setKey("light", d) }}
+            top={{ icon: <Icon name={weapon === "fists" ? "rock" : "throw"} size={22} />, label: "Throw", tone: "blue", onPress: (d) => setKey("throw", d) }}
             bottom={{
-              icon: "💨", label: "Dodge", tone: "green",
+              icon: <Icon name="dodge" size={22} />, label: "Dodge", tone: "green",
               onPress: (d) => {
                 // Tap to dodge, keep holding to block.
                 const st = stick.current;
@@ -411,7 +412,7 @@ export default function FightArena(props: Props) {
           />
           <InventoryBar
             slots={carried.map((w) => ({
-              key: w, emoji: ITEMS[w].emoji, name: ITEMS[w].name,
+              key: w, item: w, name: ITEMS[w].name,
               dim: w !== "fists" && arms !== null && !arms.split(",").includes(w),
               note: w !== "fists" && arms !== null && !arms.split(",").includes(w) ? "thrown" : undefined,
             }))}
@@ -423,20 +424,18 @@ export default function FightArena(props: Props) {
       )}
       {!touch && !watching && (
         <div className="flex flex-col items-center gap-2">
-          <div className="flex gap-1.5">
-            {carried.map((w, i) => (
-              <button
-                key={w}
-                onClick={() => pickSlot(i)}
-                className={`relative w-11 h-11 rounded-lg text-2xl border-2 ${w === weapon ? "border-amber-400 bg-amber-950/50" : "border-zinc-700 bg-zinc-900"}`}
-                title={ITEMS[w].name}
-              >
-                {ITEMS[w].emoji}
-                <span className="absolute bottom-0 right-1 text-[10px] text-gray-400">{i + 1}</span>
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-gray-500 text-center">
+          <InventoryBar
+            inline
+            slots={carried.map((w) => ({
+              key: w, item: w, name: ITEMS[w].name,
+              dim: w !== "fists" && arms !== null && !arms.split(",").includes(w),
+              note: w !== "fists" && arms !== null && !arms.split(",").includes(w) ? "thrown" : undefined,
+            }))}
+            selected={weapon}
+            onSelect={(k) => pickSlot(carried.indexOf(k as WeaponId))}
+            capacity={carried.length}
+          />
+          <p className="text-xs text-gray-500 text-center leading-7">
             Move <Kbd>A</Kbd><Kbd>D</Kbd> · Sprint <Kbd>Shift</Kbd> · Jump <Kbd>W</Kbd> · Hit <Kbd>J</Kbd> · Weapon <Kbd>K</Kbd> ·
             Throw <Kbd>I</Kbd> · Dodge <Kbd>Space</Kbd> · Block (hold) <Kbd>L</Kbd> · Switch weapon <Kbd>1</Kbd>-<Kbd>6</Kbd> ·
             Escape: hold against the edge of the arena
@@ -448,5 +447,5 @@ export default function FightArena(props: Props) {
 }
 
 function Kbd({ children }: { children: React.ReactNode }) {
-  return <kbd className="px-1.5 py-0.5 mx-0.5 rounded bg-zinc-800 border border-zinc-700 text-gray-300">{children}</kbd>;
+  return <kbd className="px-1.5 py-0.5 mx-0.5 rounded-md bg-white/[0.06] border border-white/10 text-gray-300 font-sans text-[11px]">{children}</kbd>;
 }

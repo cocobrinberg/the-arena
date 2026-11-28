@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { ARENA_R, CENTER, HORN_R, OUTER_ZONES, type Hazard, type Spawn, type WorldSpec } from "@/lib/explore/world";
 import { DISTRICT_COLORS, ITEMS, type ItemId, type Tribute, type Zone } from "@/lib/game";
 import { THEMES, type ArenaTheme } from "@/lib/explore/themes";
-import { Human, addLighting, emojiMat, forest, glowMat, grassTexture, makeRenderer, rocks } from "@/lib/three/kit";
+import { Human, addLighting, dirtTexture, fbm, emojiMat, forest, glowMat, grassTexture, grassTufts, makeRenderer, mountains, rocks } from "@/lib/three/kit";
 
 type Obstacle = { x: number; y: number; r: number; kind: "tree" | "rock" | "deadtree" };
 type Decor = { x: number; y: number; kind: string; s: number; c: string };
@@ -64,10 +64,10 @@ export class Explore3D {
   ) {
     this.renderer = makeRenderer(canvas);
     const night = world.night;
-    const { sun } = addLighting(this.scene, night ? "night" : "day", 520);
+    const { sun } = addLighting(this.scene, night ? "night" : "day", 520, this.renderer);
     this.sun = sun;
     if (night) {
-      this.playerLight = new THREE.PointLight(0xffd9a0, 3, 420, 1.2);
+      this.playerLight = new THREE.PointLight(0xffd9a0, 700, 420, 1.2);
       this.scene.add(this.playerLight);
     }
     this.buildGround(scenery);
@@ -123,8 +123,12 @@ export class Explore3D {
     });
     // the sandy plaza around the horn
     const plaza = new THREE.Mesh(
-      new THREE.CircleGeometry(HORN_R, 64),
-      new THREE.MeshStandardMaterial({ map: grassTexture(4), color: this.theme.ground.cornucopia, roughness: 1 }),
+      new THREE.CircleGeometry(HORN_R * 1.18, 64),
+      new THREE.MeshStandardMaterial({
+        map: this.theme.horn === "rubble" ? grassTexture(4) : dirtTexture(9),
+        color: this.theme.horn === "rubble" ? this.theme.ground.cornucopia : "#e6dccb",
+        roughness: 1, alphaMap: softEdge(), transparent: true, depthWrite: false,
+      }),
     );
     plaza.rotation.x = -Math.PI / 2;
     plaza.position.y = 0.5;
@@ -132,7 +136,7 @@ export class Explore3D {
     s.add(plaza);
 
     // podiums
-    const podMat = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, metalness: 0.7, roughness: 0.3 });
+    const podMat = new THREE.MeshStandardMaterial({ color: 0x5d6269, metalness: 0.6, roughness: 0.5 });
     for (let d = 0; d < 12; d++) {
       const a = (d / 12) * Math.PI * 2 + 0.15;
       const p = new THREE.Mesh(new THREE.CylinderGeometry(11, 12, 5, 24), podMat);
@@ -195,7 +199,7 @@ export class Explore3D {
     rg.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
     rg.computeVertexNormals();
     this.water = new THREE.Mesh(rg, new THREE.MeshStandardMaterial({
-      color: 0x2a6f9a, metalness: 0.2, roughness: 0.08, transparent: true, opacity: 0.88, side: THREE.DoubleSide,
+      color: 0x23485a, metalness: 0.1, roughness: 0.05, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
     }));
     this.water.receiveShadow = true;
     s.add(this.water);
@@ -207,33 +211,85 @@ export class Explore3D {
     s.add(rocks(sc.obstacles.filter((o) => o.kind === "rock").map(at)));
 
     // flowers, grass tufts, pebbles, puddles
+    // grass clumps and reeds as real blades; flowers as small heads on top
     const tufts = sc.decor.filter((d) => d.kind === "grass" || d.kind === "reed" || d.kind === "flower");
-    if (tufts.length) {
-      const mesh = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 5), new THREE.MeshStandardMaterial({ roughness: 1 }), tufts.length);
+    const blades: { x: number; z: number; s: number; c: string }[] = tufts.map((d) => ({
+      x: X(d.x), z: X(d.y), s: (d.kind === "reed" ? 2.6 : 2) * d.s, c: d.kind === "flower" ? "#5f7040" : d.c,
+    }));
+    // plus a dense carpet of extra clumps across the grassy zones
+    let seed = 3;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const grassy = this.theme.wall === "stands" ? 0.25 : 1;
+    for (let i = 0; i < 9000 * grassy; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r = HORN_R + 30 + Math.sqrt(rnd()) * (ARENA_R - HORN_R - 40);
+      const zi = Math.floor(a / sector) % OUTER_ZONES.length;
+      const base = new THREE.Color(this.theme.ground[OUTER_ZONES[zi]]);
+      const hsl = { h: 0, s: 0, l: 0 };
+      base.getHSL(hsl);
+      if (hsl.h < 0.12 || hsl.h > 0.45) continue; // sand, rock and rubble stay bare
+      base.multiplyScalar(0.62 + rnd() * 0.25);
+      blades.push({ x: Math.cos(a) * r, z: Math.sin(a) * r, s: 7 + rnd() * 9, c: "#" + base.getHexString() });
+    }
+    if (blades.length) s.add(grassTufts(blades, 0.5));
+    const flowers = tufts.filter((d) => d.kind === "flower");
+    if (flowers.length) {
+      const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 6, 4), new THREE.MeshStandardMaterial({ roughness: 0.7 }), flowers.length);
       const m = new THREE.Matrix4();
       const col = new THREE.Color();
-      tufts.forEach((d, i) => {
-        const h = d.kind === "reed" ? d.s * 2.4 : d.s * 2;
-        m.compose(new THREE.Vector3(X(d.x), h / 2, X(d.y)), new THREE.Quaternion(), new THREE.Vector3(d.s * 0.9, h, d.s * 0.9));
-        mesh.setMatrixAt(i, m);
-        mesh.setColorAt(i, col.set(d.kind === "flower" ? d.c : d.c));
+      flowers.forEach((d, i) => {
+        m.compose(new THREE.Vector3(X(d.x), d.s * 1.9, X(d.y)), new THREE.Quaternion(), new THREE.Vector3(d.s * 0.35, d.s * 0.2, d.s * 0.35));
+        heads.setMatrixAt(i, m);
+        heads.setColorAt(i, col.set(d.c));
       });
-      mesh.castShadow = true;
-      s.add(mesh);
+      s.add(heads);
     }
-    const flat = sc.decor.filter((d) => d.kind === "puddle" || d.kind === "pebble");
-    for (const d of flat) {
-      const m = new THREE.Mesh(
-        d.kind === "puddle" ? new THREE.CircleGeometry(d.s, 20) : new THREE.SphereGeometry(d.s, 6, 4),
-        new THREE.MeshStandardMaterial({ color: d.kind === "puddle" ? 0x3a5a5e : d.c, roughness: d.kind === "puddle" ? 0.05 : 1, metalness: d.kind === "puddle" ? 0.4 : 0 }),
-      );
-      if (d.kind === "puddle") {
-        m.rotation.x = -Math.PI / 2;
-        m.scale.y = 0.6;
-        m.position.set(X(d.x), 0.8, X(d.y));
-      } else m.position.set(X(d.x), d.s * 0.3, X(d.y));
+    // murky pools with ragged edges, and small stones
+    const pool = new THREE.MeshStandardMaterial({ color: 0x141c17, roughness: 0.3, metalness: 0, envMapIntensity: 0.35, transparent: true, opacity: 0.94 });
+    const pebbles = sc.decor.filter((d) => d.kind === "pebble");
+    for (const d of sc.decor) {
+      if (d.kind !== "puddle") continue;
+      const geo = new THREE.CircleGeometry(1, 28);
+      const pp = geo.attributes.position;
+      for (let i = 1; i < pp.count; i++) {
+        const a = Math.atan2(pp.getY(i), pp.getX(i));
+        const k = 0.75 + fbm(Math.cos(a) * 1.5 + d.x, Math.sin(a) * 1.5 + d.y, 1, 3) * 0.5;
+        pp.setXY(i, pp.getX(i) * k, pp.getY(i) * k);
+      }
+      const m = new THREE.Mesh(geo, pool);
+      m.rotation.set(-Math.PI / 2, 0, d.x);
+      m.scale.set(d.s, d.s * 0.7, 1);
+      m.position.set(X(d.x), 0.8, X(d.y));
       m.receiveShadow = true;
       s.add(m);
+    }
+    if (pebbles.length) {
+      const mesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }), pebbles.length);
+      const m = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      const col = new THREE.Color();
+      pebbles.forEach((d, i) => {
+        q.setFromEuler(new THREE.Euler(d.x, d.y, 0));
+        m.compose(new THREE.Vector3(X(d.x), d.s * 0.2, X(d.y)), q, new THREE.Vector3(d.s, d.s * 0.55, d.s * 0.8));
+        mesh.setMatrixAt(i, m);
+        mesh.setColorAt(i, col.set(d.c).multiplyScalar(0.55));
+      });
+      mesh.receiveShadow = true;
+      s.add(mesh);
+    }
+
+    // woods beyond the force field, so the arena sits in a landscape
+    if (this.theme.wall !== "stands") {
+      const outer: { x: number; z: number; r: number }[] = [];
+      let k2 = 11;
+      const r2 = () => ((k2 = (k2 * 16807) % 2147483647) / 2147483647);
+      for (let i = 0; i < 520; i++) {
+        const a = r2() * Math.PI * 2;
+        const rr = ARENA_R + 90 + Math.pow(r2(), 0.7) * 1500;
+        if (fbm(Math.cos(a) * 3, Math.sin(a) * 3, rr * 0.002, 2) < 0.38) continue;
+        outer.push({ x: Math.cos(a) * rr, z: Math.sin(a) * rr, r: 14 + r2() * 14 });
+      }
+      s.add(forest(outer, "pine", false));
     }
 
     // force field wall
@@ -263,18 +319,17 @@ export class Explore3D {
 
   // Same far-off scenery as the fight scene: mountains, and stars and a moon at night.
   private buildHorizon(night: boolean) {
-    this.scene.fog = new THREE.Fog((this.scene.fog as THREE.Fog).color, 1600, 7000);
+    this.scene.fog = new THREE.Fog((this.scene.fog as THREE.Fog).color, 1400, 6500);
     let k = 7;
     const rnd = () => ((k = (k * 16807) % 2147483647) / 2147483647);
-    const mtn = new THREE.MeshStandardMaterial({ color: night ? 0x1c2540 : 0x6d7f8f, roughness: 1, flatShading: true });
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2 + rnd() * 0.2;
-      const h = 700 + rnd() * 800;
-      const m = new THREE.Mesh(new THREE.ConeGeometry(700 + rnd() * 400, h, 7), mtn);
-      const r = 3600 + rnd() * 600;
-      m.position.set(Math.cos(a) * r, h / 2 - 40, Math.sin(a) * r);
-      this.scene.add(m);
-    }
+    const peaks = Array.from({ length: 16 }, (_, i) => {
+      const a = (i / 16) * Math.PI * 2 + rnd() * 0.2;
+      const r = 3900 + rnd() * 700;
+      return { x: Math.cos(a) * r, z: Math.sin(a) * r, r: 1100 + rnd() * 500, h: 900 + rnd() * 900 };
+    });
+    const range = mountains(peaks, night);
+    range.position.y = -60;
+    this.scene.add(range);
     if (night) {
       const stars = new THREE.BufferGeometry();
       const pts: number[] = [];
@@ -324,7 +379,7 @@ export class Explore3D {
     if (s.crate) {
       const crate = new THREE.Mesh(
         new THREE.BoxGeometry(34, 30, 34),
-        new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.8 }),
+        new THREE.MeshStandardMaterial({ color: 0x6e4d30, roughness: 0.9 }),
       );
       crate.position.y = 15;
       crate.castShadow = crate.receiveShadow = true;
@@ -472,7 +527,7 @@ export class Explore3D {
 
     // fire flicker, fog drift, closed zones
     for (const fire of this.fires) {
-      fire.light.intensity = (this.world.night ? 9 : 4) + Math.sin(now / 70) * 1.2 + Math.sin(now / 33) * 0.6;
+      fire.light.intensity = ((this.world.night ? 9 : 4) + Math.sin(now / 70) * 1.2 + Math.sin(now / 33) * 0.6) * 250;
       fire.flames.forEach((sp, i) => {
         const a = (i / fire.flames.length) * Math.PI * 2 + now / 900;
         const rr = fire.h.r * (i % 3 === 0 ? 0.1 : 0.5);
@@ -487,7 +542,7 @@ export class Explore3D {
     }
     (this.field.material as THREE.MeshBasicMaterial).opacity = 0.1 + Math.sin(now / 400) * 0.04;
     const wm = this.water.material as THREE.MeshStandardMaterial;
-    wm.color.setHSL(0.56, 0.55, 0.32 + Math.sin(now / 900) * 0.02);
+    wm.color.setHSL(0.55, 0.42, 0.22 + Math.sin(now / 900) * 0.015);
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -496,4 +551,21 @@ export class Explore3D {
     this.disposed = true;
     this.renderer.dispose();
   }
+}
+
+// A round mask that fades out over the outer part of the circle.
+let soft: THREE.Texture | null = null;
+function softEdge() {
+  if (soft) return soft;
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 256;
+  const c = cv.getContext("2d")!;
+  const g = c.createRadialGradient(128, 128, 0, 128, 128, 128);
+  g.addColorStop(0, "#fff");
+  g.addColorStop(0.8, "#fff");
+  g.addColorStop(1, "#000");
+  c.fillStyle = g;
+  c.fillRect(0, 0, 256, 256);
+  soft = new THREE.CanvasTexture(cv);
+  return soft;
 }
