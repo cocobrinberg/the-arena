@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
+import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { useGameRoom, type Room } from "./use-game-room";
 import Lobby from "./lobby";
@@ -8,6 +10,8 @@ import Reaping from "./reaping";
 import Training from "./training";
 import Arena from "./arena";
 import Victory from "./victory";
+
+const ChariotRace = dynamic(() => import("@/components/parade/chariot-race"), { ssr: false });
 
 export type ReadyRoom = Room & { game: NonNullable<Room["game"]>; userId: string };
 
@@ -41,12 +45,42 @@ export default function GameRoom() {
     case "reaping":
       return <Reaping room={ready} />;
     case "training":
-      return <Training room={ready} />;
+      return <ParadeThenTraining room={ready} />;
     case "arena":
       return <Arena room={ready} />;
     case "finished":
       return <Victory room={ready} />;
   }
+}
+
+// Everyone watches the chariot race once before training (remembered per game).
+function ParadeThenTraining({ room }: { room: ReadyRoom }) {
+  const key = `arena:parade:${room.game.id}`;
+  const [seen, setSeen] = useState<boolean | null>(null);
+  useEffect(() => {
+    let v = false;
+    try {
+      v = localStorage.getItem(key) === "1";
+    } catch {}
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once after mount
+    setSeen(v);
+  }, [key]);
+  if (seen === null) return null;
+  if (seen) return <Training room={room} />;
+  const me = room.tributes.find((t) => t.user_id === room.userId);
+  return (
+    <ChariotRace
+      seed={room.game.id}
+      tributes={room.tributes}
+      myDistrict={me?.district ?? null}
+      onDone={() => {
+        try {
+          localStorage.setItem(key, "1");
+        } catch {}
+        setSeen(true);
+      }}
+    />
+  );
 }
 
 function Screen({ children }: { children: React.ReactNode }) {

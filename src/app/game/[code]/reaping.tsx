@@ -5,6 +5,8 @@ import { finishReaping, volunteer } from "@/lib/server/actions";
 import { sfx } from "@/lib/sfx";
 import type { ReapingSlot, Tribute } from "@/lib/game";
 import { Avatar, Button, districtColor, useAction } from "@/components/ui";
+import { ThreeCanvas } from "@/components/three-canvas";
+import { Reaping3D } from "@/components/reaping/reaping-3d";
 import type { ReadyRoom } from "./room";
 
 export default function Reaping({ room }: { room: ReadyRoom }) {
@@ -63,8 +65,30 @@ export default function Reaping({ room }: { room: ReadyRoom }) {
         </header>
         {error && <p className="text-red-400 text-sm">{error}</p>}
 
-        {/* The stage */}
-        <section className="relative rounded-2xl border border-zinc-800 bg-zinc-950 overflow-hidden min-h-72 flex flex-col items-center justify-center text-center p-6">
+        {/* The square, live */}
+        <section className="relative rounded-2xl border border-zinc-800 bg-black overflow-hidden aspect-[16/9] max-h-[62vh] w-full">
+          <ThreeCanvas
+            make={(cv) => new Reaping3D(cv, tributes)}
+            frame={(s) =>
+              s.render({
+                elapsed,
+                slot: done ? null : current,
+                revealed: current ? revealed(current) : 0,
+                volunteerOpen,
+                done,
+              })
+            }
+          />
+          <div className="absolute left-3 top-3 flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest">
+            <span className="bg-red-600 text-white px-1.5 py-0.5 rounded animate-pulse">● Live</span>
+            <span className="text-white/80 drop-shadow">Capitol broadcast</span>
+          </div>
+          <p className="absolute inset-x-0 bottom-0 px-4 py-3 bg-gradient-to-t from-black/90 to-transparent text-center text-sm sm:text-base text-gray-100 italic">
+            {caption(elapsed, schedule[0]?.start ?? 4000, current, current ? revealed(current) : 0, volunteerOpen, done, byId)}
+          </p>
+        </section>
+
+        <section className="relative rounded-2xl border border-zinc-800 bg-zinc-950 overflow-hidden min-h-40 flex flex-col items-center justify-center text-center p-6">
           <div
             className="absolute inset-0 opacity-20 transition-colors duration-700"
             style={{ background: current ? `radial-gradient(circle at 50% 0%, ${districtColor(current.district)}, transparent 70%)` : undefined }}
@@ -157,6 +181,27 @@ export default function Reaping({ room }: { room: ReadyRoom }) {
       </div>
     </main>
   );
+}
+
+// What the broadcast's caption says at each beat of the ceremony.
+function caption(
+  elapsed: number, firstStart: number, slot: ReapingSlot | null, shown: number,
+  volunteerOpen: boolean, done: boolean, byId: Map<string, Tribute>,
+) {
+  if (elapsed < 0) return "The square fills. Everyone of age stands in the roped pens, grouped by age, facing the Justice Building.";
+  if (done) return "The tributes stand together on the stage. They shake hands, the anthem plays, and Peacekeepers lead them into the Justice Building.";
+  if (!slot || elapsed < firstStart) {
+    const k = elapsed / Math.max(1, firstStart);
+    if (k < 0.4) return "The mayor reads the history of the Games: the uprising, the defeat, the treaty that demands tribute every year.";
+    if (k < 0.75) return "A Capitol film plays on the big screens. Nobody in the crowd moves.";
+    return "The escort beams at the crowd and taps the microphone. “What a day! Shall we begin?”";
+  }
+  if (volunteerOpen) return "“Do we have any volunteers?” The square holds its breath.";
+  if (shown === 0) return `District ${slot.district}. The escort crosses to the glass bowl, reaches in, and draws a single slip of paper…`;
+  const last = byId.get(slot.tributeIds[shown - 1]);
+  if (!last) return "";
+  if (last.volunteered) return `“I volunteer!” ${last.name} pushes through the crowd to take ${last.drawn_name ?? "their"}'s place.`;
+  return `“${last.name}!” The crowd parts. ${last.name} walks up the aisle and climbs the steps to the stage.`;
 }
 
 function NameCard({ t, me }: { t: Tribute; me: boolean }) {

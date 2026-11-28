@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { ARENA_R, CENTER, HORN_R, OUTER_ZONES, type Hazard, type Spawn, type WorldSpec } from "@/lib/explore/world";
 import { DISTRICT_COLORS, ITEMS, type ItemId, type Tribute, type Zone } from "@/lib/game";
 import { THEMES, type ArenaTheme } from "@/lib/explore/themes";
-import { Human, addLighting, emojiMat, forest, glowMat, grassTexture, loadHuman, makeRenderer, rocks } from "@/lib/three/kit";
+import { Human, addLighting, emojiMat, forest, glowMat, grassTexture, makeRenderer, rocks } from "@/lib/three/kit";
 
 type Obstacle = { x: number; y: number; r: number; kind: "tree" | "rock" | "deadtree" };
 type Decor = { x: number; y: number; kind: string; s: number; c: string };
@@ -75,12 +75,11 @@ export class Explore3D {
     this.buildHorizon(night);
     this.scene.add(this.dynamic);
 
-    void loadHuman().then((gltf) => {
-      if (this.disposed) return;
-      this.me = new Human(gltf, myColor, HUMAN_H);
+    {
+      this.me = new Human(myColor, HUMAN_H, "me:" + myColor);
       this.scene.add(this.me.root);
       for (const t of others) {
-        const h = new Human(gltf, DISTRICT_COLORS[(t.district - 1) % DISTRICT_COLORS.length], HUMAN_H);
+        const h = new Human(DISTRICT_COLORS[(t.district - 1) % DISTRICT_COLORS.length], HUMAN_H, t.id);
         const target = new THREE.Mesh(
           new THREE.RingGeometry(HUMAN_H * 0.5, HUMAN_H * 0.58, 40),
           new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, depthWrite: false }),
@@ -91,7 +90,7 @@ export class Explore3D {
         this.scene.add(h.root);
         this.people.set(t.id, { h, last: new THREE.Vector3(), target });
       }
-    });
+    }
   }
 
   private buildGround(sc: Scenery) {

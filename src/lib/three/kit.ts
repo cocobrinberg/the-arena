@@ -2,15 +2,7 @@
 // trees, rocks and lighting. Browser only.
 
 import * as THREE from "three";
-import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
-import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { WeaponId } from "@/lib/game";
-
-let soldier: Promise<GLTF> | null = null;
-export function loadHuman() {
-  soldier ??= new GLTFLoader().loadAsync("/models/soldier.glb");
-  return soldier;
-}
 
 let grass: THREE.Texture | null = null;
 export function grassTexture(repeat: number) {
@@ -78,54 +70,203 @@ export function addLighting(scene: THREE.Scene, mode: "day" | "night" | "dusk", 
 }
 
 // ------------------------------------------------------------ people
+//
+// Ordinary-looking people built from simple shapes: skin, hair, a shirt and
+// trousers, varied per person. The figure faces +Z, so a facing angle of
+// atan2(dx, dz) points it where it's going. Walking, running and the combat
+// poses are animated by hand, so no model file needs to load.
 
-const BONES = { arm: "mixamorigRightArm", fore: "mixamorigRightForeArm", hand: "mixamorigRightHand", spine: "mixamorigSpine1", leftArm: "mixamorigLeftArm" };
+export type Look = {
+  skin: string;
+  hair: string;
+  hairStyle: number; // 0 short, 1 long, 2 ponytail, 3 buzz, 4 bun, 5 curly
+  shirt: string;
+  pants: string;
+  shoes: string;
+  sleeves: boolean; // long sleeves
+  build: number; // shoulder/torso width, ~0.9..1.12
+  tall: number; // height multiplier, ~0.94..1.06
+};
+
+const SKINS = ["#f3d2b5", "#eac0a0", "#d9a47c", "#c68b5e", "#a96f47", "#8a5636", "#6b3f26", "#4f2e1c"];
+const HAIRS = ["#16110d", "#2b1d14", "#3e2a1b", "#5c3b21", "#7a4f2a", "#a7783f", "#cfae74", "#8e8e8e", "#5a2016"];
+const PANTS = ["#2c3a57", "#3b4b6b", "#22252b", "#4a4136", "#5e5542", "#3a3f36", "#5b4a3c"];
+const SHOES = ["#241e1a", "#3b2d22", "#151515", "#584636", "#6b6b6b"];
+
+function hash(s: string) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+// A look for a person, from any string (a tribute id, say), with their shirt
+// in a muted version of their colour.
+export function lookFor(seed: string, color: string): Look {
+  let h = hash(seed) || 1;
+  const r = () => {
+    h = (Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909)) >>> 0;
+    h = (h + 0x6d2b79f5) >>> 0;
+    return h / 4294967296;
+  };
+  const pick = <T,>(a: T[]) => a[Math.floor(r() * a.length) % a.length];
+  const shirt = new THREE.Color(color).lerp(new THREE.Color(pick(["#8a8478", "#6f6a62", "#a59c8c", "#545049"])), 0.35 + r() * 0.25);
+  return {
+    skin: pick(SKINS),
+    hair: pick(HAIRS),
+    hairStyle: Math.floor(r() * 6),
+    shirt: "#" + shirt.getHexString(),
+    pants: pick(PANTS),
+    shoes: pick(SHOES),
+    sleeves: r() < 0.5,
+    build: 0.9 + r() * 0.22,
+    tall: 0.94 + r() * 0.12,
+  };
+}
+
+let geo: Record<"limb" | "ball" | "cap" | "box" | "neck" | "curls", THREE.BufferGeometry> | null = null;
+function geos() {
+  geo ??= {
+    limb: new THREE.CapsuleGeometry(1, 1, 4, 10),
+    ball: new THREE.SphereGeometry(1, 18, 14),
+    cap: new THREE.SphereGeometry(1, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    box: new THREE.BoxGeometry(1, 1, 1),
+    neck: new THREE.CylinderGeometry(1, 1, 1, 10),
+    curls: new THREE.IcosahedronGeometry(1, 1),
+  };
+  return geo;
+}
+
+export type PoseOpts = {
+  swing?: number;
+  windup?: boolean;
+  block?: boolean;
+  hurt?: boolean;
+  dead?: number;
+  crouch?: number;
+  wave?: number; // 0..1 right hand raised and waving
+  reach?: number; // 0..1 right hand reaching forward and down (into a bowl)
+  raise?: number; // 0..1 right hand straight up (volunteering)
+};
 
 export class Human {
   root = new THREE.Group();
-  private model: THREE.Object3D;
-  private mixer: THREE.AnimationMixer;
-  private actions: Record<string, THREE.AnimationAction> = {};
-  private current = "Idle";
-  private bones: Record<keyof typeof BONES, THREE.Bone | undefined>;
+  private body = new THREE.Group();
+  private hips = new THREE.Group();
+  private spine = new THREE.Group();
+  private head = new THREE.Group();
+  private legs: THREE.Group[] = [];
+  private knees: THREE.Group[] = [];
+  private arms: THREE.Group[] = [];
+  private elbows: THREE.Group[] = [];
   private weaponHolder = new THREE.Group();
   private weapon: string | null = null;
+  private scaleM: number;
+  private speed = 0;
+  private want = 0;
+  private phase = Math.random() * 6;
+  private clock = Math.random() * 10;
   ring: THREE.Mesh;
   private mats: THREE.MeshStandardMaterial[] = [];
+  readonly look: Look;
 
-  constructor(gltf: GLTF, color: string, height: number) {
-    this.model = SkeletonUtils.clone(gltf.scene);
-    const tint = new THREE.Color(color);
-    this.model.traverse((o) => {
-      const m = o as THREE.SkinnedMesh;
-      if (!m.isMesh) return;
-      m.castShadow = true;
-      m.receiveShadow = true;
-      m.frustumCulled = false;
-      const mat = (m.material as THREE.MeshStandardMaterial).clone();
-      // A light wash of the district colour over the uniform.
-      mat.color = new THREE.Color(1, 1, 1).lerp(tint, 0.12);
-      m.material = mat;
-      this.mats.push(mat);
-    });
-    this.model.scale.setScalar(height / 1.8);
-    this.root.add(this.model);
-    this.mixer = new THREE.AnimationMixer(this.model);
-    for (const clip of gltf.animations) {
-      const a = this.mixer.clipAction(clip);
-      a.play();
-      a.setEffectiveWeight(clip.name === "Idle" ? 1 : 0);
-      this.actions[clip.name] = a;
+  constructor(color: string, height: number, seed: string = color + Math.random(), look: Partial<Look> = {}) {
+    this.look = { ...lookFor(seed, color), ...look };
+    const L = this.look;
+    const g = geos();
+    const mat = (c: string, rough = 0.85) => {
+      const m = new THREE.MeshStandardMaterial({ color: c, roughness: rough });
+      this.mats.push(m);
+      return m;
+    };
+    const skin = mat(L.skin, 0.7);
+    const hair = mat(L.hair, 0.95);
+    const shirt = mat(L.shirt);
+    const pants = mat(L.pants, 0.9);
+    const shoes = mat(L.shoes, 0.6);
+    const dark = mat("#1a1412", 0.4);
+    const part = (
+      parent: THREE.Object3D, geom: THREE.BufferGeometry, m: THREE.Material,
+      pos: [number, number, number], scl: [number, number, number], rot?: [number, number, number],
+    ) => {
+      const mesh = new THREE.Mesh(geom, m);
+      mesh.position.set(...pos);
+      mesh.scale.set(...scl);
+      if (rot) mesh.rotation.set(...rot);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+
+    const b = L.build;
+    this.root.add(this.body);
+    this.body.add(this.hips);
+    this.hips.position.y = 0.92;
+    part(this.hips, g.box, pants, [0, 0.01, 0], [0.3 * b, 0.16, 0.19]);
+    for (const side of [1, -1]) {
+      const leg = new THREE.Group();
+      leg.position.set(0.085 * side * b, -0.02, 0);
+      this.hips.add(leg);
+      part(leg, g.limb, pants, [0, -0.2, 0], [0.072, 0.18, 0.075]);
+      const knee = new THREE.Group();
+      knee.position.y = -0.42;
+      leg.add(knee);
+      part(knee, g.limb, pants, [0, -0.2, 0], [0.058, 0.18, 0.06]);
+      part(knee, g.box, shoes, [0, -0.445, 0.035], [0.1, 0.075, 0.25]);
+      this.legs.push(leg);
+      this.knees.push(knee);
     }
-    this.bones = Object.fromEntries(
-      Object.entries(BONES).map(([k, n]) => [k, this.model.getObjectByName(n) as THREE.Bone | undefined]),
-    ) as Human["bones"];
-    this.bones.hand?.add(this.weaponHolder);
+    this.hips.add(this.spine);
+    this.spine.position.y = 0.04;
+    part(this.spine, g.limb, shirt, [0, 0.25, 0], [0.165 * b, 0.15, 0.11]);
+    part(this.spine, g.ball, shirt, [0, 0.42, 0], [0.2 * b, 0.08, 0.115]);
+    part(this.spine, g.neck, skin, [0, 0.53, 0], [0.048, 0.1, 0.048]);
+    this.spine.add(this.head);
+    this.head.position.y = 0.665;
+    part(this.head, g.ball, skin, [0, 0, 0], [0.095, 0.115, 0.105]);
+    part(this.head, g.ball, dark, [0.034, 0.018, 0.092], [0.013, 0.015, 0.008]);
+    part(this.head, g.ball, dark, [-0.034, 0.018, 0.092], [0.013, 0.015, 0.008]);
+    part(this.head, g.ball, skin, [0, -0.012, 0.104], [0.016, 0.026, 0.02]);
+    part(this.head, g.ball, skin, [0.094, 0, 0], [0.016, 0.026, 0.014]);
+    part(this.head, g.ball, skin, [-0.094, 0, 0], [0.016, 0.026, 0.014]);
+    part(this.head, g.box, mat("#8a4a42", 0.6), [0, -0.058, 0.093], [0.035, 0.008, 0.01]);
+    const capR = L.hairStyle === 3 ? 0.1 : 0.108;
+    part(this.head, g.cap, hair, [0, 0.012, -0.008], [capR * 0.93, capR * 1.08, capR * 1.02], [-0.25, 0, 0]);
+    if (L.hairStyle === 1) part(this.head, g.box, hair, [0, -0.08, -0.06], [0.2, 0.26, 0.07]);
+    if (L.hairStyle === 2) part(this.head, g.limb, hair, [0, -0.07, -0.13], [0.03, 0.08, 0.03], [0.5, 0, 0]);
+    if (L.hairStyle === 4) part(this.head, g.ball, hair, [0, 0.09, -0.08], [0.05, 0.05, 0.05]);
+    if (L.hairStyle === 5) part(this.head, g.curls, hair, [0, 0.04, -0.012], [0.112, 0.105, 0.115]);
+
+    for (const side of [1, -1]) {
+      const arm = new THREE.Group();
+      arm.position.set(0.2 * side * b, 0.43, 0);
+      this.spine.add(arm);
+      part(arm, g.limb, shirt, [0, -0.13, 0], [0.05, 0.12, 0.05]);
+      const elbow = new THREE.Group();
+      elbow.position.y = -0.28;
+      arm.add(elbow);
+      part(elbow, g.limb, L.sleeves ? shirt : skin, [0, -0.12, 0], [0.042, 0.1, 0.042]);
+      const hand = new THREE.Group();
+      hand.position.y = -0.27;
+      elbow.add(hand);
+      part(hand, g.ball, skin, [0, -0.02, 0.005], [0.04, 0.05, 0.03]);
+      if (side === -1) {
+        // right hand (the figure faces +Z, so its right is -X); weapons point forward
+        this.weaponHolder.rotation.x = Math.PI / 2;
+        this.weaponHolder.position.y = -0.03;
+        hand.add(this.weaponHolder);
+      }
+      this.arms.push(arm);
+      this.elbows.push(elbow);
+    }
+
+    this.scaleM = (height / 1.75) * L.tall;
+    this.body.scale.setScalar(this.scaleM);
 
     // Player marker on the ground, like a sports game.
     this.ring = new THREE.Mesh(
       new THREE.RingGeometry(height * 0.32, height * 0.4, 40),
-      new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity: 0.85, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(color), transparent: true, opacity: 0.85, depthWrite: false }),
     );
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.y = 0.6;
@@ -134,17 +275,7 @@ export class Human {
 
   // speed: 0 idle, ~0.5 walk, 1 run
   setMotion(speed: number) {
-    const want = speed > 0.7 ? "Run" : speed > 0.08 ? "Walk" : "Idle";
-    if (want === this.current) return;
-    const from = this.actions[this.current];
-    const to = this.actions[want];
-    if (!to) return;
-    to.enabled = true;
-    to.setEffectiveTimeScale(1);
-    to.setEffectiveWeight(1);
-    to.time = 0;
-    if (from) from.crossFadeTo(to, 0.25, true);
-    this.current = want;
+    this.want = Math.max(0, Math.min(1.2, speed));
   }
 
   setFacing(dx: number, dz: number) {
@@ -170,43 +301,78 @@ export class Human {
     this.weapon = weapon;
     this.weaponHolder.clear();
     if (!weapon || weapon === "fists") return;
-    const w = weaponMesh(weapon);
-    // The hand bone carries the rig's scale; undo it so sizes are in metres.
-    this.model.updateMatrixWorld(true);
-    const ws = new THREE.Vector3();
-    this.bones.hand?.getWorldScale(ws);
-    const rs = new THREE.Vector3();
-    this.root.getWorldScale(rs);
-    w.scale.setScalar((rs.x / (ws.x || 1)) * (this.model.scale.x));
-    this.weaponHolder.add(w);
+    // Weapons are built in metres, and so is the body.
+    this.weaponHolder.add(weaponMesh(weapon));
   }
 
-  // swing: 0..1 progress of an attack (or -1 for none); pose tweaks on top of the animation
-  update(dt: number, opts: { swing?: number; windup?: boolean; block?: boolean; hurt?: boolean; dead?: number; crouch?: number } = {}) {
-    this.mixer.update(dt);
-    const { arm, fore, spine, leftArm } = this.bones;
-    if (opts.windup && arm) arm.rotateX(-1.3);
-    if (opts.swing !== undefined && opts.swing >= 0 && arm) {
-      const s = Math.sin(opts.swing * Math.PI);
-      arm.rotateX(-1.4 * s);
-      arm.rotateZ(0.6 * s);
-      fore?.rotateX(-0.5 * (1 - s));
-      spine?.rotateY(-0.5 * s);
+  update(dt: number, opts: PoseOpts = {}) {
+    this.clock += dt;
+    this.speed += (this.want - this.speed) * Math.min(1, dt * 8);
+    const m = Math.min(1, this.speed / 0.4); // how much walking
+    const run = Math.max(0, Math.min(1, (this.speed - 0.5) / 0.4));
+    if (m > 0.01) this.phase += dt * Math.PI * 2 * (0.9 + 0.5 * run);
+    const s = Math.sin(this.phase);
+    const c = Math.cos(this.phase);
+    const amp = (0.42 + 0.45 * run) * m;
+    const [legL, legR] = this.legs;
+    const [kneeL, kneeR] = this.knees;
+    const [armL, armR] = this.arms;
+    const [elL, elR] = this.elbows;
+
+    legL.rotation.set(s * amp, 0, 0);
+    legR.rotation.set(-s * amp, 0, 0);
+    const bend = (0.25 + 0.9 * run) * m;
+    kneeL.rotation.set(Math.max(0, Math.sin(this.phase - 1.3)) * bend + 0.02, 0, 0);
+    kneeR.rotation.set(Math.max(0, Math.sin(this.phase - 1.3 + Math.PI)) * bend + 0.02, 0, 0);
+    const breathe = Math.sin(this.clock * 1.6) * 0.012 * (1 - m);
+    armL.rotation.set(-s * amp * 0.85, 0, 0.07 + breathe);
+    armR.rotation.set(s * amp * 0.85, 0, -0.07 - breathe);
+    elL.rotation.set(-0.12 - 1.0 * run * m - 0.15 * m, 0, 0);
+    elR.rotation.set(-0.12 - 1.0 * run * m - 0.15 * m, 0, 0);
+    this.hips.position.y = 0.92 - (1 - Math.abs(c)) * 0.025 * m - 0.04 * run;
+    this.hips.rotation.set(0, s * 0.08 * m, 0);
+    this.spine.rotation.set(0.04 + 0.16 * run + breathe, -s * 0.12 * m, 0);
+    this.head.rotation.set(-0.08 * run, s * 0.06 * m, 0);
+
+    if (opts.wave) {
+      const w = opts.wave;
+      armR.rotation.set(-0.3 * w, 0, -0.07 - 2.5 * w);
+      elR.rotation.set(0, 0, -0.5 * w + Math.sin(this.clock * 9) * 0.45 * w);
+    }
+    if (opts.raise) {
+      armR.rotation.set(-2.9 * opts.raise, 0, -0.07);
+      elR.rotation.set(-0.1, 0, 0);
+    }
+    if (opts.reach) {
+      armR.rotation.set(-1.1 * opts.reach, 0, -0.07 + 0.2 * opts.reach);
+      elR.rotation.set(-0.6 * opts.reach, 0, 0);
+      this.spine.rotation.x += 0.25 * opts.reach;
+    }
+    if (opts.windup) {
+      armR.rotation.set(-2.6, 0, -0.2);
+      elR.rotation.set(-0.7, 0, 0);
+      this.spine.rotation.y += 0.35;
+    }
+    if (opts.swing !== undefined && opts.swing >= 0) {
+      const k = opts.swing;
+      armR.rotation.set(-2.7 + 2.2 * k, 0, -0.2 + 0.1 * k);
+      elR.rotation.set(-0.5 * (1 - k), 0, 0);
+      this.spine.rotation.y += 0.35 - 0.9 * Math.sin(k * Math.PI);
     }
     if (opts.block) {
-      arm?.rotateX(-1.1);
-      leftArm?.rotateX(-1.1);
-      fore?.rotateY(1.2);
+      armR.rotation.set(-1.3, 0, 0.35);
+      armL.rotation.set(-1.3, 0, -0.35);
+      elR.rotation.set(-1.3, 0, 0);
+      elL.rotation.set(-1.3, 0, 0);
     }
-    if (opts.hurt) spine?.rotateX(-0.35);
-    this.model.position.y = -(opts.crouch ?? 0);
+    if (opts.hurt) this.spine.rotation.x -= 0.35;
+    this.body.position.y = -(opts.crouch ?? 0);
     const d = opts.dead ?? 0;
-    this.model.rotation.x = -d * Math.PI * 0.5;
-    this.model.position.y += d * 0.15 * this.model.scale.x;
+    this.body.rotation.x = -d * Math.PI * 0.5;
+    this.body.position.y += d * 0.12 * this.scaleM;
   }
 
   dispose() {
-    this.mixer.stopAllAction();
     this.root.removeFromParent();
   }
 }

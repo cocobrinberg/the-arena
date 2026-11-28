@@ -5,7 +5,7 @@
 
 import * as THREE from "three";
 import { ARENA_W, type FightState } from "@/lib/fight/sim";
-import { Human, addLighting, forest, grassTexture, loadHuman, makeRenderer, rocks } from "@/lib/three/kit";
+import { Human, addLighting, forest, grassTexture, makeRenderer, rocks } from "@/lib/three/kit";
 import type { Backdrop } from "./scene";
 
 const VIEW_W = 960;
@@ -40,14 +40,10 @@ export class Fight3D {
       this.scene.add(torch);
     }
     this.buildArena(backdrop);
-    void loadHuman().then((gltf) => {
-      if (this.disposed) return;
-      colors.forEach((c, i) => {
-        const h = new Human(gltf, c, 125);
-        h.ring.visible = true;
-        this.scene.add(h.root);
-        this.fighters[i] = h;
-      });
+    colors.forEach((c, i) => {
+      const h = new Human(c, 125, `fighter${i}${c}`);
+      this.scene.add(h.root);
+      this.fighters[i] = h;
     });
   }
 
