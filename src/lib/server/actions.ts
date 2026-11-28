@@ -8,13 +8,16 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
-  advancePhase, applyFightResult, finishIfOver, planReaping, resolvePhase,
+  advancePhase, applyFightResult, finishIfOver, liveSkirmishes, planReaping, resolvePhase,
   simulateTributeFight, startArena, type EngineEvent,
 } from "@/lib/engine/engine";
 import { createRng, randomSeed } from "@/lib/engine/rng";
-import { parseReport } from "@/lib/explore/world";
+import { parseReport, zoneAt } from "@/lib/explore/world";
 import type { FightResult } from "@/lib/fight/sim";
-import type { Fight, Game, GameEntry, ReapingSlot, Skill, Tribute } from "@/lib/game";
+import {
+  FIGHT_TIMEOUT_MS, phaseEndsAt,
+  type Fight, type Game, type GameEntry, type ReapingSlot, type Skill, type Tribute, type Zone,
+} from "@/lib/game";
 
 export type ActionResult = { ok: true } | { ok: false; error: string };
 
@@ -226,7 +229,7 @@ export async function beginArena(gameId: string) {
     const tributes = await getTributes(db, gameId);
     const next = startArena(game, tributes, randomSeed());
     await saveTributes(db, tributes);
-    await updateGame(db, gameId, next);
+    await updateGame(db, gameId, { ...next, reaping_started_at: new Date().toISOString() });
     await addEvents(db, gameId, 1, "bloodbath", [
       { kind: "arena", text: `${tributes.length} tributes rise into the arena. Let the Games begin!`, tribute_ids: [] },
     ]);
@@ -258,18 +261,17 @@ export async function submitChoice(gameId: string, choiceId: string) {
   });
 }
 
-// Save what a player has done on the arena map so far this round. Sent
-// every few seconds while they play; the round resolves from the latest one.
-export async function submitExplore(gameId: string, reportJson: string) {
+// Save what a player has done on the arena map so far this phase. Sent
+// every few seconds while they play; the phase settles from the latest one.
+export async function submitExplore(gameId: string, day: number, phase: string, reportJson: string) {
   return run(async () => {
     const report = parseReport(reportJson);
     if (!report) throw new GameError("That map report didn't make sense.");
     const uid = await currentUserId();
     const db = createAdminClient();
     const game = await getGame(db, gameId);
-    if (game.status !== "arena" || game.phase_state !== "choosing") {
-      throw new GameError("Too late: the host already ended this round.");
-    }
+    if (game.status !== "arena") throw new GameError("The Games are over.");
+    if (game.day !== day || game.phase !== phase) return; // that phase already ended
     const { data: tribute } = await db
       .from("tributes").select("id").eq("game_id", gameId).eq("user_id", uid).eq("alive", true).maybeSingle();
     if (!tribute) throw new GameError("You don't have a living tribute.");
@@ -282,47 +284,158 @@ export async function submitExplore(gameId: string, reportJson: string) {
       { onConflict: "tribute_id,day,phase" },
     );
     if (error) throw error;
-    if (report.done) await db.from("tributes").update({ has_chosen: true }).eq("id", tribute.id);
   });
 }
 
-export async function resolveRound(gameId: string) {
+// Attack someone you ran into on the map: the fight starts right now.
+export async function attackTribute(gameId: string, targetId: string): Promise<ActionResult & { fightId?: string }> {
+  let fightId: string | undefined;
+  const res = await run(async () => {
+    const uid = await currentUserId();
+    const db = createAdminClient();
+    const game = await getGame(db, gameId);
+    if (game.status !== "arena") throw new GameError("The Games are over.");
+    const tributes = await getTributes(db, gameId);
+    const me = tributes.find((t) => t.user_id === uid && t.alive);
+    const them = tributes.find((t) => t.id === targetId && t.alive);
+    if (!me) throw new GameError("You don't have a living tribute.");
+    if (!them || them.id === me.id) throw new GameError("They're already gone.");
+    const { data: pend } = await db.from("fights").select("a_id, b_id").eq("game_id", gameId).eq("status", "pending");
+    const busy = new Set((pend ?? []).flatMap((f) => [f.a_id as string, f.b_id as string]));
+    if (busy.has(me.id)) throw new GameError("You're already in a fight.");
+    if (busy.has(them.id)) throw new GameError(`${them.name} is already fighting someone.`);
+    const { data, error } = await db.from("fights").insert({
+      game_id: gameId, day: game.day, phase: game.phase, a_id: me.id, b_id: them.id,
+      a_start_hp: me.health, b_start_hp: them.health, seed: randomSeed(),
+    }).select("id").single();
+    if (error) throw error;
+    fightId = data.id as string;
+  });
+  return res.ok ? { ok: true, fightId } : res;
+}
+
+// Live skirmishes happen at most this often (ms since the last fight began).
+const SKIRMISH_GAP = { bloodbath: 3500, day: 30000, night: 40000, reaping: 1e12 } as const;
+
+// Keeps the arena moving. Every browser in the arena calls this every few
+// seconds; only one call at a time does anything (the phase_state lock).
+// It settles abandoned fights, starts live fights, and when the clock runs
+// out, settles the phase and starts the next one. force: the host skips ahead.
+export async function arenaTick(gameId: string, force = false) {
   return run(async () => {
     const uid = await currentUserId();
     const db = createAdminClient();
     const before = await getGame(db, gameId);
-    requireHost(before, uid);
+    if (before.status !== "arena") return;
+    if (force) requireHost(before, uid);
+    // Unstick a lock left by a crashed call, or a game from the old round system.
+    const ends = phaseEndsAt(before) ?? 0;
+    if (before.phase_state === "fighting" || before.phase_state === "recap" ||
+        (before.phase_state === "resolving" && Date.now() > ends + 30000)) {
+      await updateGame(db, gameId, { phase_state: "choosing", reaping_started_at: new Date().toISOString() });
+      return;
+    }
     const { data: locked } = await db
       .from("games").update({ phase_state: "resolving" })
       .eq("id", gameId).eq("status", "arena").eq("phase_state", "choosing").select("*");
-    if (!locked?.length) throw new GameError("This round has already been resolved.");
+    if (!locked?.length) return; // someone else is ticking
     const game = locked[0] as Game;
-
     try {
-      const tributes = await getTributes(db, gameId);
-      const { data: choices } = await db
-        .from("choices").select("tribute_id, choice_id")
-        .eq("game_id", gameId).eq("day", game.day).eq("phase", game.phase);
-      const picks = new Map((choices ?? []).map((c) => [c.tribute_id as string, c.choice_id as string]));
-
-      const result = resolvePhase(game, tributes, picks, randomSeed());
-      await saveTributes(db, tributes);
-      await addEvents(db, gameId, game.day, game.phase, result.events);
-      if (result.pendingFights.length) {
-        const { error } = await db.from("fights").insert(
-          result.pendingFights.map((f) => ({ ...f, game_id: gameId, day: game.day, phase: game.phase })),
-        );
-        if (error) throw error;
-      }
-      await updateGame(db, gameId, {
-        phase_state: result.pendingFights.length ? "fighting" : "recap",
-        quiet_phases: result.quietPhases,
-      });
-      if (!result.pendingFights.length) await finishGameIfOver(db, game, tributes);
-    } catch (e) {
-      await updateGame(db, gameId, { phase_state: "choosing" });
-      throw e;
+      await tick(db, game, force);
+    } finally {
+      await db.from("games").update({ phase_state: "choosing" }).eq("id", gameId).eq("phase_state", "resolving");
     }
+  });
+}
+
+async function tick(db: SupabaseClient, game: Game, force: boolean) {
+  const now = Date.now();
+  const { data: pend } = await db.from("fights").select("*").eq("game_id", game.id).eq("status", "pending");
+  let pending = (pend ?? []) as Fight[];
+  const stale = pending.filter((f) => force || now - Date.parse(f.created_at) > FIGHT_TIMEOUT_MS);
+  if (stale.length) {
+    const tributes = await getTributes(db, game.id);
+    for (const fight of stale) {
+      const a = tributes.find((t) => t.id === fight.a_id)!;
+      const b = tributes.find((t) => t.id === fight.b_id)!;
+      await settleFight(db, fight, simulateTributeFight(a, b, fight.seed));
+    }
+    pending = pending.filter((f) => !stale.includes(f));
+    if ((await getGame(db, game.id)).status !== "arena") return;
+  }
+
+  // The clock ran out: settle this phase and start the next (once fights finish).
+  if (force || now >= (phaseEndsAt(game) ?? 0)) {
+    if (pending.length) return;
+    await endPhase(db, game);
+    return;
+  }
+
+  // Live fights, spaced out by the time since the last one began.
+  const started = Date.parse(game.reaping_started_at ?? "") || now;
+  if (game.phase === "bloodbath" && now - started < 6000) return; // the gong
+  const { data: last } = await db
+    .from("fights").select("created_at").eq("game_id", game.id).order("created_at", { ascending: false }).limit(1);
+  const lastAt = Math.max(last?.[0] ? Date.parse(last[0].created_at as string) : 0, game.phase === "bloodbath" ? 0 : started);
+  if (now - lastAt < SKIRMISH_GAP[game.phase]) return;
+
+  const tributes = await getTributes(db, game.id);
+  const { data: choices } = await db
+    .from("choices").select("tribute_id, choice_id").eq("game_id", game.id).eq("day", game.day).eq("phase", game.phase);
+  const zones = new Map<string, Zone>();
+  for (const c of choices ?? []) {
+    const r = parseReport(c.choice_id as string);
+    if (r) zones.set(c.tribute_id as string, zoneAt(r.x, r.y));
+  }
+  const busy = new Set(pending.flatMap((f) => [f.a_id, f.b_id]));
+  const wasAlive = new Map(tributes.map((t) => [t.id, t.alive]));
+  const live = liveSkirmishes(game, tributes, busy, zones, randomSeed());
+  await saveTributes(db, tributes, live.changed);
+  await addEvents(db, game.id, game.day, game.phase, live.events);
+  // Record bot fights too (already finished), so the next tick knows when the last one was.
+  const botFights = live.events.filter((e) => e.tribute_ids.length === 2 && (e.kind === "death" || e.kind === "fight"));
+  const rows = [
+    ...live.pendingFights.map((f) => ({ ...f, game_id: game.id, day: game.day, phase: game.phase })),
+    ...botFights.map((e) => {
+      const [a, b] = e.tribute_ids.map((id) => tributes.find((t) => t.id === id)!);
+      return {
+        game_id: game.id, day: game.day, phase: game.phase, a_id: a.id, b_id: b.id,
+        a_start_hp: Math.max(1, a.health), b_start_hp: Math.max(1, b.health), seed: 1, status: "done",
+        winner_id: wasAlive.get(b.id) && !b.alive ? a.id : wasAlive.get(a.id) && !a.alive ? b.id : null,
+        summary: e.text, finished_at: new Date().toISOString(),
+      };
+    }),
+  ];
+  if (rows.length) {
+    const { error } = await db.from("fights").insert(rows);
+    if (error) throw error;
+  }
+  if (live.events.some((e) => e.kind === "death")) await finishGameIfOver(db, game, tributes);
+}
+
+async function endPhase(db: SupabaseClient, game: Game) {
+  const tributes = await getTributes(db, game.id);
+  const { data: choices } = await db
+    .from("choices").select("tribute_id, choice_id")
+    .eq("game_id", game.id).eq("day", game.day).eq("phase", game.phase);
+  const picks = new Map((choices ?? []).map((c) => [c.tribute_id as string, c.choice_id as string]));
+  const result = resolvePhase(game, tributes, picks, randomSeed());
+  await addEvents(db, game.id, game.day, game.phase, result.events);
+  if (result.pendingFights.length) {
+    const { error } = await db.from("fights").insert(
+      result.pendingFights.map((f) => ({ ...f, game_id: game.id, day: game.day, phase: game.phase })),
+    );
+    if (error) throw error;
+  }
+  await saveTributes(db, tributes);
+  if (await finishGameIfOver(db, game, tributes)) return;
+  const next = advancePhase({ ...game, quiet_phases: result.quietPhases }, tributes, randomSeed());
+  await saveTributes(db, tributes);
+  await addEvents(db, game.id, next.game.day ?? game.day, next.game.phase ?? game.phase, next.events);
+  await updateGame(db, game.id, {
+    ...next.game,
+    quiet_phases: result.quietPhases,
+    ...(next.finished ? {} : { reaping_started_at: new Date().toISOString() }),
   });
 }
 
@@ -351,13 +464,7 @@ async function settleFight(db: SupabaseClient, fight: Fight, result: FightResult
     summary: applied.summary,
   }).eq("id", fight.id);
 
-  const { count } = await db
-    .from("fights").select("id", { count: "exact", head: true })
-    .eq("game_id", game.id).eq("status", "pending");
-  if (!count && game.phase_state === "fighting") {
-    await updateGame(db, game.id, { phase_state: "recap" });
-    await finishGameIfOver(db, game, tributes);
-  }
+  if (game.status === "arena") await finishGameIfOver(db, game, tributes);
 }
 
 function validResult(r: FightResult, fight: Fight): FightResult {
@@ -405,19 +512,3 @@ export async function forceResolveFights(gameId: string) {
   });
 }
 
-export async function nextRound(gameId: string) {
-  return run(async () => {
-    const uid = await currentUserId();
-    const db = createAdminClient();
-    const game = await getGame(db, gameId);
-    requireHost(game, uid);
-    if (game.status !== "arena" || game.phase_state !== "recap") {
-      throw new GameError("Finish this round first.");
-    }
-    const tributes = await getTributes(db, gameId);
-    const next = advancePhase(game, tributes, randomSeed());
-    await saveTributes(db, tributes);
-    await addEvents(db, gameId, next.game.day ?? game.day, next.game.phase ?? game.phase, next.events);
-    await updateGame(db, gameId, next.game);
-  });
-}

@@ -1,12 +1,12 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { forceResolveFights, nextRound, reportFight, resolveRound } from "@/lib/server/actions";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { arenaTick, attackTribute, reportFight } from "@/lib/server/actions";
 import { fighterSetup } from "@/lib/engine/engine";
 import { isMuted, setMuted, sfx } from "@/lib/sfx";
 import {
-  DISTRICTS, ITEMS, ZONES, fightingWeapon, phaseLabel,
+  DISTRICTS, ITEMS, ZONES, fightingWeapon, phaseEndsAt, phaseLabel,
   type Fight, type GameEvent, type Personality, type Tribute, type Zone,
 } from "@/lib/game";
 import { Avatar, Bar, Button, Panel, healthColor, useAction } from "@/components/ui";
@@ -32,22 +32,45 @@ export default function Arena({ room }: { room: ReadyRoom }) {
   const style = PHASE_STYLE[game.phase];
   const byId = useMemo(() => new Map(tributes.map((t) => [t.id, t])), [tributes]);
 
-  // Cannon fire when someone dies.
+  // Cannon fire when someone dies; the fallen alert at the end of each night.
   const seen = useRef<number | null>(null);
+  const [fallenAlert, setFallenAlert] = useState<GameEvent | null>(null);
   useEffect(() => {
     const maxId = events.reduce((m, e) => Math.max(m, e.id), 0);
     if (seen.current !== null) {
-      const fresh = events.filter((e) => e.id > seen.current! && e.kind === "death");
-      if (fresh.length) sfx.cannon();
+      const fresh = events.filter((e) => e.id > seen.current!);
+      if (fresh.some((e) => e.kind === "death")) sfx.cannon();
+      const dawn = fresh.find((e) => e.kind === "cannon");
+      if (dawn) queueMicrotask(() => setFallenAlert(dawn));
     }
     seen.current = maxId;
   }, [events]);
 
-  const myFight = me
-    ? fights.find((f) => f.status === "pending" && (f.a_id === me.id || f.b_id === me.id)) ?? null
-    : null;
+  // The arena runs on its own clock: every browser nudges the server along.
+  useEffect(() => {
+    let stop = false;
+    let id: ReturnType<typeof setTimeout>;
+    const loop = () => {
+      id = setTimeout(async () => {
+        await arenaTick(game.id).catch(() => null);
+        if (!stop) loop();
+      }, 3000 + Math.random() * 2000);
+    };
+    loop();
+    return () => {
+      stop = true;
+      clearTimeout(id);
+    };
+  }, [game.id]);
+
   // Keep a fight on screen after it's settled until the player closes it.
   const [opened, setOpened] = useState<string[]>([]);
+  const onAttack = useCallback(async (id: string) => {
+    const r = await attackTribute(game.id, id).catch(() => ({ ok: false as const, error: "Couldn't reach the server." }));
+    if (!r.ok) return r.error;
+    if (r.fightId) setOpened((o) => [...o, r.fightId!]); // you started it: straight into the fight
+    return null;
+  }, [game.id]);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const activeFight = me
     ? fights.find(
@@ -61,6 +84,7 @@ export default function Arena({ room }: { room: ReadyRoom }) {
   const canWatch = !me || !me.alive;
   const [watchingId, setWatchingId] = useState<string | null>(null);
   const watched = canWatch && !activeFight ? fights.find((f) => f.id === watchingId) ?? null : null;
+  const closeFallen = useCallback(() => setFallenAlert(null), []);
 
   return (
     <main className={`min-h-screen bg-gradient-to-b ${style.bg} via-black to-black text-white px-3 sm:px-4 py-5 pb-28`}>
@@ -72,8 +96,8 @@ export default function Arena({ room }: { room: ReadyRoom }) {
             {me ? <MyTribute t={me} ally={me.ally_id ? byId.get(me.ally_id) ?? null : null} total={tributes.length} /> : (
               <Panel><p className="text-gray-300">👁️ You&apos;re watching these Games as a spectator.</p></Panel>
             )}
-            {me?.alive && <SceneCard room={room} me={me} myFight={myFight} />}
-            {game.phase_state === "fighting" && <FightsUnderway fights={fights} byId={byId} onWatch={canWatch ? setWatchingId : undefined} />}
+            {me?.alive && <SceneCard room={room} me={me} paused={!!activeFight} onAttack={onAttack} />}
+            {<FightsUnderway fights={fights} byId={byId} onWatch={canWatch ? setWatchingId : undefined} />}
           </div>
           <div className="flex flex-col gap-5">
             <EventFeed events={events} />
@@ -98,6 +122,7 @@ export default function Arena({ room }: { room: ReadyRoom }) {
       {watched && (
         <WatchFight key={watched.id} fight={watched} byId={byId} phase={game.phase} onClose={() => setWatchingId(null)} />
       )}
+      {fallenAlert && <FallenAlert event={fallenAlert} byId={byId} onClose={closeFallen} />}
       {isHost && <HostBar room={room} />}
     </main>
   );
@@ -117,6 +142,7 @@ function TopBar({ room, living }: { room: ReadyRoom; living: number }) {
             {game.mode === "quell" ? "Quarter Quell" : "The Games"} · {game.code}
           </p>
           <h1 className={`text-3xl sm:text-4xl font-black ${style.accent}`}>{phaseLabel(game.phase, game.day)}</h1>
+          <PhaseClock room={room} />
         </div>
         <div className="flex items-center gap-4">
           <div className="text-right">
@@ -147,6 +173,24 @@ function TopBar({ room, living }: { room: ReadyRoom; living: number }) {
         </p>
       )}
     </header>
+  );
+}
+
+function PhaseClock({ room }: { room: ReadyRoom }) {
+  const { game, serverOffset } = room;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const ends = phaseEndsAt(game);
+  if (!ends) return null;
+  const left = Math.max(0, Math.round((ends - (now + serverOffset)) / 1000));
+  const next = game.phase === "night" ? "dawn" : "nightfall";
+  return (
+    <p className="text-sm text-gray-400 tabular-nums">
+      {left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} until ${next}` : `${next[0].toUpperCase()}${next.slice(1)} is coming…`}
+    </p>
   );
 }
 
@@ -211,43 +255,56 @@ function MyTribute({ t, ally, total }: { t: Tribute; ally: Tribute | null; total
 
 // --------------------------------------------------------------- the scene
 
-function SceneCard({ room, me, myFight }: { room: ReadyRoom; me: Tribute; myFight: Fight | null }) {
-  const { game } = room;
-
-  if (game.phase_state === "resolving") {
-    return (
-      <Panel className="text-center py-10">
-        <p className="text-xl text-gray-300 animate-pulse">The Gamemakers are watching…</p>
-      </Panel>
-    );
-  }
-
-  if (game.phase_state !== "choosing") {
-    return (
-      <Panel className="flex flex-col gap-3 animate-[fade-up_0.4s_ease-out]">
-        <h3 className="text-xs uppercase tracking-widest text-gray-500">What happened</h3>
-        <p className="text-lg leading-relaxed">{me.last_outcome ?? "You survived another stretch in the arena."}</p>
-        {myFight ? (
-          <p className="text-amber-400 font-semibold">⚔️ You&apos;re in a fight!</p>
-        ) : (
-          <p className="text-sm text-gray-500">
-            {game.phase_state === "fighting" ? "Other tributes are fighting. Waiting for them to finish…" : "Waiting for the host to continue…"}
-          </p>
-        )}
-      </Panel>
-    );
-  }
-
+function SceneCard({ room, me, paused, onAttack }: {
+  room: ReadyRoom; me: Tribute; paused: boolean; onAttack: (id: string) => Promise<string | null>;
+}) {
+  const { game, fights } = room;
+  const busyIds = useMemo(
+    () => new Set(fights.filter((f) => f.status === "pending").flatMap((f) => [f.a_id, f.b_id])),
+    [fights],
+  );
   return (
     <div className="flex flex-col gap-2 animate-[fade-up_0.4s_ease-out]">
-      {me.last_outcome && game.phase !== "bloodbath" && (
-        <p className="text-xs text-gray-500 border-l-2 border-zinc-700 pl-3">Last time: {me.last_outcome}</p>
-      )}
-      <ExploreMap game={game} me={me} tributes={room.tributes} />
+      <ExploreMap
+        game={game} me={me} tributes={room.tributes} paused={paused} busyIds={busyIds}
+        serverOffset={room.serverOffset} onAttack={onAttack}
+      />
       <p className="text-xs text-gray-500">
-        Explore until the host ends the round. Grab loot, eat, stay out of the fire, and attack anyone you want to fight.
-        Tap <b>I&apos;m done</b> when you&apos;re ready.
+        The arena never stops: day turns to night on its own. Grab loot, eat (careful, some food is poisoned), stay out
+        of the fire, and hit anyone you want to fight. The fallen are shown at the end of every night.
       </p>
+    </div>
+  );
+}
+
+// The sky at the end of every night: everyone who fell that day.
+function FallenAlert({ event, byId, onClose }: { event: GameEvent; byId: Map<string, Tribute>; onClose: () => void }) {
+  useEffect(() => {
+    const id = setTimeout(onClose, 15000);
+    return () => clearTimeout(id);
+  }, [onClose]);
+  const fallen = event.tribute_ids.map((id) => byId.get(id)).filter((t): t is Tribute => !!t);
+  return (
+    <div className="fixed inset-0 z-[70] bg-black/85 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="max-w-lg w-full bg-gradient-to-b from-indigo-950 to-black border-2 border-indigo-700 rounded-2xl p-6 text-center flex flex-col items-center gap-4 animate-[pop_0.4s_ease-out]">
+        <p className="text-xs uppercase tracking-[0.3em] text-indigo-300">Night {event.day - 1} is over</p>
+        <h2 className="text-3xl font-black">{fallen.length ? "The Fallen" : "No one fell"}</h2>
+        {fallen.length ? (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-3 w-full max-h-[50vh] overflow-y-auto">
+            {fallen.map((t) => (
+              <div key={t.id} className="flex flex-col items-center gap-1">
+                <Avatar t={t} size={52} dim />
+                <b className="text-sm leading-tight">{t.name}</b>
+                <span className="text-xs text-gray-400">District {t.district}</span>
+                <span className="text-[11px] text-red-300/80 leading-tight">{t.killed_by}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-gray-300">The sky stays dark. Everyone survived the day.</p>
+        )}
+        <p className="text-xs text-gray-500">Tap to keep playing</p>
+      </div>
     </div>
   );
 }
@@ -469,78 +526,28 @@ function TributeBoard({ tributes, userId }: { tributes: Tribute[]; userId: strin
 // -------------------------------------------------------------------- host
 
 function HostBar({ room }: { room: ReadyRoom }) {
-  const { game, tributes, fights } = room;
+  const { game, fights } = room;
   const { busy, error, run } = useAction();
-  const [autoplay, setAutoplay] = useState(false);
-  const livingHumans = tributes.filter((t) => t.alive && !t.is_bot);
-  const chosen = livingHumans.filter((t) => t.has_chosen).length;
   const pending = fights.filter((f) => f.status === "pending");
-  const allChosen = chosen === livingHumans.length;
-
-  const nextLabel =
-    game.phase === "night" ? `Continue to Day ${game.day + 1}` : `Continue to Night ${game.day}`;
-
-  // Auto-play: great for all-bot games or keeping things moving.
-  const stateKey = `${game.day}:${game.phase}:${game.phase_state}:${allChosen}:${pending.length}`;
-  const humanFights = pending.some((f) => !tributes.find((t) => t.id === f.a_id)?.is_bot);
-  useEffect(() => {
-    if (!autoplay || busy) return;
-    // Give players time to explore (90s) and to fight (90s) before the computer steps in.
-    const delay =
-      game.phase_state === "recap" ? 5000
-        : game.phase_state === "choosing" ? (allChosen ? 2500 : 90000)
-        : game.phase_state === "fighting" ? (humanFights ? 90000 : 2500)
-        : null;
-    if (delay === null) return;
-    const id = setTimeout(() => {
-      if (game.phase_state === "choosing") void run(() => resolveRound(game.id));
-      else if (game.phase_state === "recap") void run(() => nextRound(game.id));
-      else if (game.phase_state === "fighting") void run(() => forceResolveFights(game.id));
-    }, delay);
-    return () => clearTimeout(id);
-    // stateKey captures everything that matters for when to act.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoplay, stateKey, busy]);
-
   return (
     <div className="fixed bottom-0 inset-x-0 z-30 bg-zinc-950/95 border-t border-zinc-800 backdrop-blur">
       <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center gap-3">
         <span className="text-xs uppercase tracking-widest text-amber-500 font-bold">Host</span>
-        {game.phase_state === "choosing" && (
-          <>
-            <span className="text-sm text-gray-300">
-              {livingHumans.length ? `${chosen}/${livingHumans.length} players are ready` : "Only bots left"}
-            </span>
-            <Button disabled={busy} onClick={() => run(() => resolveRound(game.id))} className={allChosen ? "" : "opacity-80"}>
-              End {phaseLabel(game.phase, game.day)}
-            </Button>
-          </>
-        )}
-        {game.phase_state === "resolving" && <span className="text-sm text-gray-400 animate-pulse">Resolving…</span>}
-        {game.phase_state === "fighting" && (
-          <>
-            <span className="text-sm text-gray-300">{pending.length} fight{pending.length === 1 ? "" : "s"} in progress</span>
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                if (confirm("Let the computer finish every fight that's still going?")) void run(() => forceResolveFights(game.id));
-              }}
-            >
-              Auto-resolve fights
-            </Button>
-          </>
-        )}
-        {game.phase_state === "recap" && (
-          <Button disabled={busy} onClick={() => run(() => nextRound(game.id))}>{nextLabel} →</Button>
-        )}
-        <label
-          className="flex items-center gap-2 text-sm text-gray-400 ml-auto cursor-pointer"
-          title="Moves the game along by itself: gives players up to 90s in the arena and 90s for fights."
+        <span className="text-sm text-gray-300">
+          The arena runs by itself. {pending.length ? `${pending.length} fight${pending.length === 1 ? "" : "s"} in progress.` : ""}
+        </span>
+        <Button
+          variant="ghost"
+          disabled={busy}
+          className="ml-auto"
+          onClick={() => {
+            if (confirm(`End ${phaseLabel(game.phase, game.day)} now? Unfinished fights are settled by the computer.`)) {
+              void run(() => arenaTick(game.id, true));
+            }
+          }}
         >
-          <input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.target.checked)} className="accent-amber-500" />
-          Auto-play
-        </label>
+          Skip to {game.phase === "night" ? `Day ${game.day + 1}` : `Night ${game.day}`} →
+        </Button>
         {error && <p className="w-full text-red-400 text-sm">{error}</p>}
       </div>
     </div>

@@ -3,7 +3,7 @@
 // (which you play on) and the server (which checks what you did) build the
 // exact same world.
 
-import { ITEMS, type Game, type ItemId, type Tribute, type WeaponId, type Zone } from "@/lib/game";
+import { ITEMS, POISON_DAMAGE, type Game, type ItemId, type Tribute, type WeaponId, type Zone } from "@/lib/game";
 import { createRng, type Rng } from "@/lib/engine/rng";
 
 export const WORLD = 2400;
@@ -15,7 +15,14 @@ export const OUTER_ZONES: Zone[] = ["forest", "river", "cliffs", "meadow", "swam
 const SECTOR = (Math.PI * 2) / OUTER_ZONES.length;
 
 export type SpawnKind = ItemId | "berries";
-export type Spawn = { id: string; kind: SpawnKind; x: number; y: number; crate: boolean };
+// poison: nightlock berries, or rations that went bad. They look the same.
+export type Spawn = { id: string; kind: SpawnKind; x: number; y: number; crate: boolean; poison: boolean };
+
+// The item you get for picking up a spawn (poisoned food becomes "tainted").
+export function spawnItem(s: Spawn): ItemId | null {
+  if (s.kind === "berries") return null;
+  return s.kind === "food" && s.poison ? "tainted" : s.kind;
+}
 export type Hazard = { id: string; kind: "fire" | "fog"; x: number; y: number; r: number };
 export type WorldSpec = {
   spawns: Spawn[];
@@ -117,8 +124,10 @@ export function buildWorld(game: WorldGame, t: WorldTribute): WorldSpec {
   const closed = game.closed_zones ?? [];
   const eventZones = game.arena_event?.zones ?? [];
   let n = 0;
-  const add = (kind: SpawnKind, p: { x: number; y: number }, crate = false) =>
-    spawns.push({ id: `s${n++}`, kind, x: Math.round(p.x), y: Math.round(p.y), crate });
+  const add = (kind: SpawnKind, p: { x: number; y: number }, crate = false) => {
+    const poison = (kind === "berries" && rng.chance(0.3)) || (kind === "food" && !crate && rng.chance(0.25));
+    spawns.push({ id: `s${n++}`, kind, x: Math.round(p.x), y: Math.round(p.y), crate, poison });
+  };
 
   // Loot
   if (bloodbath) {
@@ -181,7 +190,7 @@ export function buildWorld(game: WorldGame, t: WorldTribute): WorldSpec {
 // Settling a report on the server.
 // ---------------------------------------------------------------------
 
-const CONSUMABLE = new Set<ItemId>(["food", "water", "medkit", "snare"]);
+const CONSUMABLE = new Set<ItemId>(["food", "tainted", "water", "medkit", "snare"]);
 
 export type ExploreOutcome = {
   inventory: ItemId[];
@@ -194,6 +203,7 @@ export type ExploreOutcome = {
   target: string | null;
   ally: boolean;
   snares: number;
+  poisoned: number;
 };
 
 function removeOne<T>(list: T[], item: T) {
@@ -244,21 +254,30 @@ export function settleReport(
   let hp = 0;
   let hunger = 0;
   let snares = 0;
+  let poisoned = 0;
   const found: string[] = [];
 
   for (const id of report.picked) {
     const s = byId.get(id);
     if (!s) continue;
     if (s.kind === "berries") {
-      hunger -= 12;
+      if (s.poison) {
+        hp -= POISON_DAMAGE;
+        poisoned++;
+      } else hunger -= 12;
       continue;
     }
-    inv.push(s.kind);
-    found.push(ITEMS[s.kind].emoji);
+    const item = spawnItem(s)!;
+    inv.push(item);
+    found.push(ITEMS[item].emoji);
   }
   for (const item of report.used) {
     if (!CONSUMABLE.has(item) || !removeOne(inv, item)) continue;
     if (item === "food") hunger -= 45;
+    if (item === "tainted") {
+      hp -= POISON_DAMAGE;
+      poisoned++;
+    }
     if (item === "water") {
       hunger -= 20;
       hp += 5;
@@ -290,6 +309,7 @@ export function settleReport(
   if (burned.length) notes.push(`lost ${burned.join(" ")} to the flames`);
   if (snares) notes.push(caught ? `your snare caught dinner` : `your snare stayed empty`);
   if (report.hurt >= 1) notes.push(`took ${Math.round(report.hurt)} damage`);
+  if (poisoned) notes.push(`ate poisoned food`);
 
   const exposure = cloak ? 0.15 : zone === "meadow" || zone === "cornucopia" ? 0.7 : zone === "forest" || zone === "swamp" ? 0.35 : 0.5;
   return {
@@ -303,5 +323,6 @@ export function settleReport(
     target: report.target,
     ally: !!report.ally,
     snares,
+    poisoned,
   };
 }

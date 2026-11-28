@@ -3,7 +3,7 @@
 // database, so it can be tested on its own.
 
 import {
-  DISTRICT_COLORS, DISTRICTS, ITEMS, ZONES, fightingWeapon,
+  DISTRICT_COLORS, DISTRICTS, ITEMS, POISON_DAMAGE, ZONES, fightingWeapon,
   type ArenaEvent, type Game, type GameEntry, type GameEvent, type ItemId,
   type Personality, type ReapingSlot, type SceneView, type Skill, type Tribute,
   type WeaponId, type Zone,
@@ -401,7 +401,7 @@ export function resolvePhase(
         betray: !!target && target.id === t.ally_id,
         target: target?.id ?? null,
       });
-      if (t.health <= 0) deaths.kill(t, report.hurt > 0 ? "the arena's fires" : "their wounds");
+      if (t.health <= 0) deaths.kill(t, out.poisoned ? "poisoned food" : report.hurt > 0 ? "the arena's fires" : "their wounds");
       continue;
     }
     const scene = t.scene ? SCENE_BY_ID.get(t.scene.id) : undefined;
@@ -471,6 +471,12 @@ export function resolvePhase(
     if (t.inventory.includes("food") && t.hunger >= 75) {
       removeItem(t, "food");
       t.hunger = clamp(t.hunger - 50, 0, 100);
+    } else if (t.inventory.includes("tainted") && t.hunger >= 75) {
+      // Starving, they eat the rations that smelled off.
+      removeItem(t, "tainted");
+      t.health -= POISON_DAMAGE;
+      t.last_outcome = `${t.last_outcome ?? ""} You were so hungry you ate your rations. They were poisoned (-${POISON_DAMAGE} health).`;
+      if (t.health <= 0) deaths.kill(t, "poisoned food");
     }
     if (t.inventory.includes("water") && t.hunger >= 60 && rng.chance(0.5)) {
       removeItem(t, "water");
@@ -518,9 +524,11 @@ export function resolvePhase(
   const finale = isFinale(game, living.length);
   const bloodbath = game.phase === "bloodbath";
   const pressure = (bloodbath ? 1.6 : 1) + 0.2 * game.quiet_phases + (game.day >= 4 ? 0.25 : 0);
+  // Fights also break out live during the phase (see liveSkirmishes), so
+  // fewer happen here. The bloodbath is all live: one big battle at the horn.
   const maxFights = finale
     ? Math.floor(living.length / 2)
-    : Math.max(1, Math.ceil(living.length / (bloodbath ? 2.5 : 3)));
+    : bloodbath ? 0 : Math.max(1, Math.ceil(living.length / 6));
   // Hiding spots run out as the days pass: nobody stays hidden forever.
   const exposureFloor = Math.min(0.6, 0.1 * (game.day - 1));
   const exposure = (t: Tribute) => Math.max(exposureFloor, intents.get(t.id)?.exposure ?? 0.5);
@@ -575,7 +583,7 @@ export function resolvePhase(
   }
 
   // Nobody has died for a while? The arena forces a confrontation.
-  if (pairs.length === 0 && living.length >= 2 && game.quiet_phases >= 2) {
+  if (pairs.length === 0 && !bloodbath && living.length >= 2 && game.quiet_phases >= 2) {
     const [a, b] = rng.shuffle(living.filter((t) => !engaged.has(t.id)));
     if (a && b && a.ally_id !== b.id) {
       events.push({ kind: "arena", text: `The Gamemakers drove ${label(a)} and ${label(b)} together.`, tribute_ids: [a.id, b.id] });
@@ -609,6 +617,70 @@ export function resolvePhase(
     pendingFights,
     quietPhases: deathCount > 0 || pendingFights.length > 0 ? 0 : game.quiet_phases + 1,
   };
+}
+
+// ====================================================================
+// Live fights during a phase
+// ====================================================================
+
+// Called every few seconds while a phase runs. Bots fight each other (and
+// come after players) right then, instead of waiting for the phase to end.
+// The bloodbath is one big battle: nearly everyone at the horn is fighting.
+export function liveSkirmishes(
+  game: Game, tributes: Tribute[], busy: Set<string>, playerZones: Map<string, Zone>, seed: number,
+): { events: EngineEvent[]; pendingFights: PendingFight[]; changed: Set<string> } {
+  const rng = createRng(seed);
+  const events: EngineEvent[] = [];
+  const pendingFights: PendingFight[] = [];
+  const changed = new Set<string>();
+  const bloodbath = game.phase === "bloodbath";
+  const living = alive(tributes);
+  if (living.length < 2) return { events, pendingFights, changed };
+  const free = living.filter((t) => !busy.has(t.id));
+  const zoneOf = (t: Tribute) => (t.is_bot ? t.location : playerZones.get(t.id) ?? t.location);
+
+  // In the bloodbath, stop once ~40% of the field has fallen; the rest scatter.
+  const fallenToday = tributes.filter((t) => !t.alive && t.died_day === game.day).length;
+  const bloodbathCap = Math.ceil(tributes.length * 0.4);
+  const pairsWanted = bloodbath
+    ? (fallenToday >= bloodbathCap ? 0 : rng.int(1, 3))
+    : rng.chance(0.35 + 0.1 * game.quiet_phases) ? 1 : 0;
+
+  const bots = rng.shuffle(free.filter((t) => t.is_bot && (!bloodbath || t.location === "cornucopia")));
+  const taken = new Set<string>();
+  for (let i = 0; i < pairsWanted; i++) {
+    const a = bots.find((t) => !taken.has(t.id));
+    if (!a) break;
+    const b = bots.find((t) => !taken.has(t.id) && t.id !== a.id && t.id !== a.ally_id && (bloodbath || t.location === a.location))
+      ?? (bloodbath ? undefined : bots.find((t) => !taken.has(t.id) && t.id !== a.id && t.id !== a.ally_id));
+    if (!b) break;
+    taken.add(a.id).add(b.id);
+    if (b.location !== a.location) b.location = a.location;
+    const result = simulateTributeFight(a, b, rng.int(1, 2147483646));
+    const applied = applyFightResult(game, tributes, { a_id: a.id, b_id: b.id }, result, rng);
+    events.push(...applied.events);
+    applied.changed.forEach((id) => changed.add(id));
+  }
+
+  // A bot comes after a player. Very likely in the bloodbath if you're at the horn.
+  for (const p of rng.shuffle(free.filter((t) => !t.is_bot))) {
+    const zone = zoneOf(p);
+    const chance = bloodbath ? (zone === "cornucopia" ? 0.3 : 0.04) : 0.07;
+    if (!rng.chance(chance)) continue;
+    const hunter = rng.weighted(
+      free.filter((t) => t.is_bot && !taken.has(t.id) && t.id !== p.ally_id),
+      (t) => (t.location === zone ? 3 : 0.3) * (t.personality === "hunter" ? 3 : t.personality === "schemer" ? 1.5 : 0.5),
+    );
+    if (!hunter) continue;
+    taken.add(hunter.id).add(p.id);
+    hunter.location = zone ?? hunter.location;
+    changed.add(hunter.id);
+    p.last_outcome = `${hunter.name} from District ${hunter.district} came at you. Fight!`;
+    changed.add(p.id);
+    pendingFights.push({ a_id: p.id, b_id: hunter.id, a_start_hp: p.health, b_start_hp: hunter.health, seed: rng.int(1, 2147483646) });
+    break; // one ambush per tick
+  }
+  return { events, pendingFights, changed };
 }
 
 // ====================================================================
@@ -656,17 +728,18 @@ export function advancePhase(game: Game, tributes: Tribute[], seed: number): Nex
   if (game.phase === "day" || game.phase === "bloodbath") {
     next.phase = "night";
     next.day = game.day;
+  } else {
+    next.phase = "day";
+    next.day = game.day + 1;
+    // End of the night: the sky shows everyone who fell since dawn.
     const fallen = tributes.filter((t) => t.died_day === game.day);
     events.push({
       kind: "cannon",
       text: fallen.length
-        ? `${fallen.length} cannon${fallen.length > 1 ? "s" : ""} today. The fallen: ${fallen.map(label).join(", ")}.`
-        : "No cannons today. The sky stays dark.",
+        ? `${fallen.length} cannon${fallen.length > 1 ? "s" : ""} on day ${game.day}. The fallen: ${fallen.map(label).join(", ")}.`
+        : `No cannons on day ${game.day}. The sky stays dark.`,
       tribute_ids: fallen.map((t) => t.id),
     });
-  } else {
-    next.phase = "day";
-    next.day = game.day + 1;
   }
 
   // Shrinking arena: a zone closes at the start of each day from day 2.

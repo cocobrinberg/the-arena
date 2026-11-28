@@ -21,7 +21,7 @@ export type FrameState = {
   now: number;
   dt: number;
   player: { x: number; y: number; z: number; fx: number; fy: number; speed: number; dead: boolean; swingT: number; cloak: boolean; held: ItemId | null; burning: boolean };
-  others: { id: string; x: number; y: number; ally: boolean; target: boolean }[];
+  others: { id: string; x: number; y: number; ally: boolean; target: boolean; swing: number; dead: boolean }[];
   picked: Set<string>;
   crates: Map<string, number>;
   drops: { key: string; item: ItemId; x: number; y: number; arc: number }[];
@@ -55,6 +55,7 @@ export class Explore3D {
     scenery: Scenery,
     myColor: string,
     others: Tribute[],
+    private spotPoison = false, // survival experts can tell poisoned food apart
   ) {
     this.renderer = makeRenderer(canvas);
     const night = world.night;
@@ -66,6 +67,7 @@ export class Explore3D {
     }
     this.buildGround(scenery);
     this.buildHazards();
+    this.buildHorizon(night);
     this.scene.add(this.dynamic);
 
     void loadHuman().then((gltf) => {
@@ -237,6 +239,35 @@ export class Explore3D {
     s.add(this.field);
   }
 
+  // Same far-off scenery as the fight scene: mountains, and stars and a moon at night.
+  private buildHorizon(night: boolean) {
+    this.scene.fog = new THREE.Fog((this.scene.fog as THREE.Fog).color, 1600, 7000);
+    let k = 7;
+    const rnd = () => ((k = (k * 16807) % 2147483647) / 2147483647);
+    const mtn = new THREE.MeshStandardMaterial({ color: night ? 0x1c2540 : 0x6d7f8f, roughness: 1, flatShading: true });
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2 + rnd() * 0.2;
+      const h = 700 + rnd() * 800;
+      const m = new THREE.Mesh(new THREE.ConeGeometry(700 + rnd() * 400, h, 7), mtn);
+      const r = 3600 + rnd() * 600;
+      m.position.set(Math.cos(a) * r, h / 2 - 40, Math.sin(a) * r);
+      this.scene.add(m);
+    }
+    if (night) {
+      const stars = new THREE.BufferGeometry();
+      const pts: number[] = [];
+      for (let i = 0; i < 500; i++) {
+        const a = rnd() * Math.PI * 2;
+        pts.push(Math.cos(a) * 5000, 800 + rnd() * 3000, Math.sin(a) * 5000);
+      }
+      stars.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      this.scene.add(new THREE.Points(stars, new THREE.PointsMaterial({ color: 0xffffff, size: 6, fog: false })));
+      const moon = new THREE.Mesh(new THREE.SphereGeometry(160, 24, 16), new THREE.MeshBasicMaterial({ color: 0xf8f4e3, fog: false }));
+      moon.position.set(1800, 2400, -5000);
+      this.scene.add(moon);
+    }
+  }
+
   private buildHazards() {
     for (const h of this.world.hazards) {
       if (h.kind === "fire") {
@@ -288,6 +319,12 @@ export class Explore3D {
       icon.position.y = 18;
       g.add(glow, icon);
       g.userData.icon = icon;
+      if (s.poison && this.spotPoison) {
+        const skull = new THREE.Sprite(emojiMat("☠️"));
+        skull.scale.setScalar(14);
+        skull.position.set(12, 34, 0);
+        g.add(skull);
+      }
     }
     g.position.set(X(s.x), 0, X(s.y));
     return g;
@@ -310,12 +347,12 @@ export class Explore3D {
     const px = X(p.x);
     const pz = X(p.y);
 
-    // camera: high and behind, like a broadcast sports camera
-    const want = new THREE.Vector3(px, 330, pz + 330);
+    // camera: low and close behind you, like the fight scene, looking out to the horizon
+    const want = new THREE.Vector3(px, 140, pz + 230);
     if (this.camPos.lengthSq() === 0) this.camPos.copy(want);
     this.camPos.lerp(want, 1 - Math.pow(0.001, dt));
     this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camPos.x, 0, this.camPos.z - 330 - 10);
+    this.camera.lookAt(this.camPos.x, 30, this.camPos.z - 230 - 120);
     this.sun.position.set(px + 300, 700, pz + 200);
     this.sun.target.position.set(px, 0, pz);
     if (this.playerLight) this.playerLight.position.set(px, 80, pz);
@@ -343,13 +380,13 @@ export class Explore3D {
       const speed = e.last.lengthSq() === 0 ? 0 : v.length() / Math.max(dt, 1e-3) / 150;
       e.last.copy(pos);
       e.h.root.position.copy(pos);
-      e.h.setFacing(v.x, v.z);
-      e.h.setMotion(speed);
-      e.h.ring.visible = true;
+      if (!o.dead && v.lengthSq() > 0.01) e.h.setFacing(v.x, v.z);
+      e.h.setMotion(o.dead ? 0 : speed);
+      e.h.ring.visible = !o.dead;
       (e.h.ring.material as THREE.MeshBasicMaterial).color.set(o.ally ? 0x34d399 : 0xffffff);
-      e.target.visible = o.target;
+      e.target.visible = o.target && !o.dead;
       e.target.scale.setScalar(1 + Math.sin(now / 150) * 0.08);
-      e.h.update(dt);
+      e.h.update(dt, { swing: o.swing, dead: o.dead ? 1 : 0 });
     }
     for (const [id, e] of this.people) e.h.root.visible = seen.has(id);
 

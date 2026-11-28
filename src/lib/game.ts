@@ -48,7 +48,8 @@ export type GameEntry = {
 
 export type Skill = "spear" | "knives" | "bow" | "fists" | "traps";
 export type WeaponId = "fists" | "knives" | "spear" | "bow" | "axe";
-export type ItemId = WeaponId | "food" | "water" | "medkit" | "snare" | "cloak";
+// "tainted" is poisoned rations: it looks exactly like normal food.
+export type ItemId = WeaponId | "food" | "tainted" | "water" | "medkit" | "snare" | "cloak";
 export type Zone = "cornucopia" | "forest" | "river" | "cliffs" | "meadow" | "swamp";
 export type Personality = "hunter" | "survivor" | "schemer";
 
@@ -181,6 +182,7 @@ export const ITEMS: Record<ItemId, { name: string; emoji: string; weapon?: boole
   bow: { name: "Bow & arrows", emoji: "🏹", weapon: true },
   axe: { name: "Axe", emoji: "🪓", weapon: true },
   food: { name: "Rations", emoji: "🍖" },
+  tainted: { name: "Rations", emoji: "🍖" },
   water: { name: "Water flask", emoji: "💧" },
   medkit: { name: "Medicine", emoji: "🩹" },
   snare: { name: "Snare wire", emoji: "🪢" },
@@ -194,6 +196,19 @@ export function fightingWeapon(t: Pick<Tribute, "skill" | "inventory">): WeaponI
   if (t.skill !== "traps" && t.skill !== "fists" && weapons.includes(t.skill)) return t.skill;
   const order: WeaponId[] = ["axe", "spear", "knives", "bow"];
   return order.find((w) => weapons.includes(w)) ?? "fists";
+}
+
+// The arena runs on a clock: each phase lasts this long, then the next one
+// begins on its own. The phase's start time lives in games.reaping_started_at
+// (the reaping is long over by then), so no database change is needed.
+export const PHASE_SECONDS: Record<Phase, number> = { reaping: 0, bloodbath: 90, day: 180, night: 120 };
+// A fight nobody finishes in this long is settled by the computer.
+export const FIGHT_TIMEOUT_MS = 120_000;
+export const POISON_DAMAGE = 30;
+
+export function phaseEndsAt(game: Pick<Game, "phase" | "reaping_started_at">) {
+  if (!game.reaping_started_at) return null;
+  return Date.parse(game.reaping_started_at) + PHASE_SECONDS[game.phase] * 1000;
 }
 
 export function phaseLabel(phase: Phase, day: number) {
