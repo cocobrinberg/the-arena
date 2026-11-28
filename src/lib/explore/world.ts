@@ -246,6 +246,22 @@ export function parseReport(raw: string): ExploreReport | null {
   }
 }
 
+// What a tribute is carrying right now, partway through a round: what they
+// started with, plus what they've picked up, minus what they've used or
+// thrown. (The round's other effects are settled when it ends.)
+export function liveInventory(game: WorldGame, t: Tribute, report: ExploreReport): ItemId[] {
+  const world = buildWorld(game, t);
+  const byId = new Map(world.spawns.map((s) => [s.id, s]));
+  const inv = [...t.inventory];
+  for (const id of report.picked) {
+    const s = byId.get(id);
+    if (s && s.kind !== "berries") inv.push(spawnItem(s)!);
+  }
+  for (const item of report.used) if (CONSUMABLE.has(item)) removeOne(inv, item);
+  for (const item of report.lost) removeOne(inv, item);
+  return inv.slice(0, MAX_ITEMS);
+}
+
 export function settleReport(
   game: WorldGame, t: Tribute, report: ExploreReport, rng: Rng,
 ): ExploreOutcome {

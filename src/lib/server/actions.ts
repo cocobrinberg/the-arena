@@ -12,11 +12,11 @@ import {
   simulateTributeFight, startArena, type EngineEvent,
 } from "@/lib/engine/engine";
 import { createRng, randomSeed } from "@/lib/engine/rng";
-import { hashString, parseReport, zoneAt } from "@/lib/explore/world";
+import { hashString, liveInventory, parseReport, zoneAt } from "@/lib/explore/world";
 import type { FightResult } from "@/lib/fight/sim";
 import {
   FIGHT_TIMEOUT_MS, phaseEndsAt,
-  type Fight, type Game, type GameEntry, type ReapingSlot, type Skill, type Tribute, type Zone,
+  type Fight, type Game, type GameEntry, type ItemId, type ReapingSlot, type Skill, type Tribute, type Zone,
 } from "@/lib/game";
 
 export type ActionResult = { ok: true } | { ok: false; error: string };
@@ -391,6 +391,38 @@ export async function attackTribute(gameId: string, targetId: string): Promise<A
     fightId = data.id as string;
   });
   return res.ok ? { ok: true, fightId } : res;
+}
+
+// What both fighters carry as a fight opens. Players' inventories in the
+// database only catch up with what they picked up on the map when the round
+// ends, so a fight mid-round reads their saved map progress instead. Both
+// fighters' browsers (and anyone watching) ask, so they all agree.
+export async function fightLoadout(fightId: string): Promise<{ ok: true; inventories: Record<string, ItemId[]> } | { ok: false; error: string }> {
+  let inventories: Record<string, ItemId[]> = {};
+  const res = await run(async () => {
+    await currentUserId();
+    const db = createAdminClient();
+    const { data: fight, error } = await db.from("fights").select("*").eq("id", fightId).single();
+    if (error || !fight) throw new GameError("Fight not found.");
+    const f = fight as Fight;
+    const game = await getGame(db, f.game_id);
+    const { data: rows } = await db.from("tributes").select("*").in("id", [f.a_id, f.b_id]);
+    const pair = (rows ?? []) as Tribute[];
+    inventories = Object.fromEntries(pair.map((t) => [t.id, t.inventory]));
+    // Once the round has moved on, the database is up to date.
+    if (game.day !== f.day || game.phase !== f.phase) return;
+    const humans = pair.filter((t) => !t.is_bot);
+    if (!humans.length) return;
+    const { data: choices } = await db
+      .from("choices").select("tribute_id, choice_id")
+      .in("tribute_id", humans.map((t) => t.id)).eq("day", game.day).eq("phase", game.phase);
+    for (const c of choices ?? []) {
+      const t = humans.find((x) => x.id === c.tribute_id);
+      const report = t ? parseReport((c.choice_id as string) ?? "") : null;
+      if (t && report) inventories[t.id] = liveInventory(game, t, report);
+    }
+  });
+  return res.ok ? { ok: true, inventories } : res;
 }
 
 // Live skirmishes happen at most this often (ms since the last fight began).

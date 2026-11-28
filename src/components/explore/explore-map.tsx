@@ -911,7 +911,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       c.textAlign = "center";
       c.textBaseline = "middle";
       const tag = (x: number, y: number, text: string, color: string) => {
-        const s = three.project(x, y, 62, W, H);
+        const s = three.project(x, y, 54, W, H);
         if (!s.on) return;
         c.font = `bold ${Math.round(12 * scale * 1.2)}px system-ui, sans-serif`;
         const w = c.measureText(text).width + 12 * scale;

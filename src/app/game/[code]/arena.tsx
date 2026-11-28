@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { arenaTick, attackTribute, reportFight } from "@/lib/server/actions";
+import { arenaTick, attackTribute, fightLoadout, reportFight } from "@/lib/server/actions";
 import { fighterSetup } from "@/lib/engine/engine";
 import { isMuted, setMuted, sfx } from "@/lib/sfx";
 import {
@@ -11,6 +11,7 @@ import {
 } from "@/lib/game";
 import { Avatar, Bar, Button, Panel, healthColor, useAction } from "@/components/ui";
 import { arenaTheme } from "@/lib/explore/themes";
+import { WEAPONS, type FighterSetup } from "@/lib/fight/sim";
 import type { ReadyRoom } from "./room";
 
 const FightArena = dynamic(() => import("@/components/fight/fight-arena"), { ssr: false });
@@ -312,6 +313,35 @@ function FallenAlert({ event, byId, onClose }: { event: GameEvent; byId: Map<str
 
 // ------------------------------------------------------------------ fights
 
+// Both fighters as they were when the fight began, carrying what they've
+// picked up on the map so far this round (the server works that out, so
+// every browser in the fight agrees). Frozen once loaded: loot changes hands after.
+function useFightSetups(fight: Fight, a: Tribute | undefined, b: Tribute | undefined) {
+  const [setups, setSetups] = useState<readonly [FighterSetup, FighterSetup] | null>(null);
+  useEffect(() => {
+    if (!a || !b || setups) return;
+    let done = false;
+    const build = (inv?: Record<string, Tribute["inventory"]>) => {
+      if (done) return;
+      done = true;
+      const withInv = (t: Tribute) => (inv?.[t.id] ? { ...t, inventory: inv[t.id] } : t);
+      setSetups([
+        { ...fighterSetup(withInv(a)), hp: fight.a_start_hp },
+        { ...fighterSetup(withInv(b)), hp: fight.b_start_hp },
+      ] as const);
+    };
+    // Don't hold the fight up for long if the server is slow.
+    const fallback = setTimeout(() => build(), 4000);
+    fightLoadout(fight.id)
+      .then((r) => build(r.ok ? r.inventories : undefined))
+      .catch(() => build());
+    return () => clearTimeout(fallback);
+    // Load once per fight.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fight.id, !!a, !!b]);
+  return setups;
+}
+
 function FightPrompt({
   fight, me, byId, phase, open, onOpen, onClose,
 }: {
@@ -323,15 +353,12 @@ function FightPrompt({
   const opp = byId.get(side === 0 ? fight.b_id : fight.a_id);
   const a = byId.get(fight.a_id);
   const b = byId.get(fight.b_id);
-  // Freeze both fighters as they were when the fight began (loot changes hands after).
-  const [setups] = useState(() =>
-    a && b ? [{ ...fighterSetup(a), hp: fight.a_start_hp }, { ...fighterSetup(b), hp: fight.b_start_hp }] as const : null,
-  );
-  if (!opp || !a || !b || !setups) return null;
-  const [setupA, setupB] = setups;
+  const setups = useFightSetups(fight, a, b);
+  if (!opp || !a || !b) return null;
   const mode = opp.is_bot ? "bot" : "pvp";
 
-  if (open) {
+  if (open && setups) {
+    const [setupA, setupB] = setups;
     return (
       <>
         <FightArena
@@ -371,10 +398,16 @@ function FightPrompt({
           <b>{opp.name}</b> from District {opp.district} {opp.is_bot ? "" : "(a real player!) "}has found you.
         </p>
         <p className="text-sm text-gray-400">
-          You: {side === 0 ? fight.a_start_hp : fight.b_start_hp} HP with {ITEMS[fightingWeapon(me)].name.toLowerCase()} ·{" "}
-          Them: {ITEMS[fightingWeapon(opp)].name.toLowerCase()}
+          {setups ? (
+            <>
+              You: {side === 0 ? fight.a_start_hp : fight.b_start_hp} HP with {WEAPONS[setups[side].weapon].name.toLowerCase()} ·{" "}
+              Them: {WEAPONS[setups[1 - side].weapon].name.toLowerCase()}
+            </>
+          ) : (
+            "Checking what you're both carrying…"
+          )}
         </p>
-        <Button onClick={onOpen} className="text-lg px-8 py-3">⚔️ Fight!</Button>
+        <Button onClick={onOpen} disabled={!setups} className="text-lg px-8 py-3">⚔️ Fight!</Button>
         <p className="text-xs text-gray-500">If you don&apos;t fight, the host can let the computer decide.</p>
       </div>
     </div>
@@ -389,9 +422,7 @@ function WatchFight({
   const a = byId.get(fight.a_id);
   const b = byId.get(fight.b_id);
   // Same frozen setups the fighters themselves use.
-  const [setups] = useState(() =>
-    a && b ? [{ ...fighterSetup(a), hp: fight.a_start_hp }, { ...fighterSetup(b), hp: fight.b_start_hp }] as const : null,
-  );
+  const setups = useFightSetups(fight, a, b);
   if (!setups) return null;
   return (
     <FightArena

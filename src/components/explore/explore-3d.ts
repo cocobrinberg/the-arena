@@ -49,6 +49,9 @@ export class Explore3D {
   private fogs: { h: Hazard; s: THREE.Sprite }[] = [];
   private water!: THREE.Mesh;
   private field!: THREE.Mesh;
+  private horn!: THREE.Mesh;
+  private ray = new THREE.Raycaster();
+  private hornFade = 1;
   private camPos = new THREE.Vector3();
   private disposed = false;
   private playerLight: THREE.PointLight | null = null;
@@ -171,6 +174,7 @@ export class Explore3D {
     horn.castShadow = horn.receiveShadow = true;
     horn.rotation.y = 0.5;
     s.add(horn);
+    this.horn = horn;
 
     // river: a wide ribbon of water along the path
     const left: THREE.Vector3[] = [];
@@ -245,7 +249,7 @@ export class Explore3D {
       s.add(heads);
     }
     // murky pools with ragged edges, and small stones
-    const pool = new THREE.MeshStandardMaterial({ color: 0x141c17, roughness: 0.3, metalness: 0, envMapIntensity: 0.35, transparent: true, opacity: 0.94 });
+    const pool = new THREE.MeshStandardMaterial({ color: 0x10160f, roughness: 0.35, metalness: 0, envMapIntensity: 0.18, transparent: true, opacity: 0.94 });
     const pebbles = sc.decor.filter((d) => d.kind === "pebble");
     for (const d of sc.decor) {
       if (d.kind !== "puddle") continue;
@@ -543,6 +547,18 @@ export class Explore3D {
     (this.field.material as THREE.MeshBasicMaterial).opacity = 0.1 + Math.sin(now / 400) * 0.04;
     const wm = this.water.material as THREE.MeshStandardMaterial;
     wm.color.setHSL(0.55, 0.42, 0.22 + Math.sin(now / 900) * 0.015);
+
+    // See-through horn when it stands between the camera and you.
+    const head = new THREE.Vector3(px, 30, pz);
+    const toMe = head.clone().sub(this.camera.position);
+    this.ray.set(this.camera.position, toMe.clone().normalize());
+    this.ray.far = toMe.length();
+    const blocked = this.ray.intersectObject(this.horn, false).length > 0;
+    this.hornFade += ((blocked ? 0.25 : 1) - this.hornFade) * Math.min(1, dt * 8);
+    const hm = this.horn.material as THREE.MeshStandardMaterial;
+    hm.transparent = this.hornFade < 0.99;
+    hm.opacity = this.hornFade;
+    hm.depthWrite = this.hornFade >= 0.99;
 
     this.renderer.render(this.scene, this.camera);
   }

@@ -691,13 +691,13 @@ export function weaponMesh(kind: string) {
     case "knife":
       add(new THREE.CylinderGeometry(0.016, 0.018, 0.11, 8), wrap, 0.02);
       add(new THREE.BoxGeometry(0.07, 0.014, 0.022), steel, 0.08);
-      add(blade(0.24, 0.042), steel, 0.087);
+      add(blade(0.24, 0.042), steel, 0.087).rotation.y = Math.PI / 2;
       break;
     case "spear":
       add(new THREE.CylinderGeometry(0.018, 0.02, 2.0, 8), wood, 0.3);
       add(new THREE.CylinderGeometry(0.024, 0.024, 0.18, 8), wrap, 0.0);
       add(new THREE.CylinderGeometry(0.022, 0.028, 0.06, 8), steel, 1.31);
-      add(blade(0.26, 0.07), steel, 1.33);
+      add(blade(0.26, 0.07), steel, 1.33).rotation.y = Math.PI / 2;
       break;
     case "axe": {
       add(new THREE.CylinderGeometry(0.019, 0.024, 0.75, 8), wood, 0.25);
@@ -712,24 +712,33 @@ export function weaponMesh(kind: string) {
       s.closePath();
       const geo = new THREE.ExtrudeGeometry(s, { depth: 0.018, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 1 });
       geo.translate(-0.02, 0, -0.009);
-      add(geo, steel, 0.55);
+      add(geo, steel, 0.55).rotation.y = Math.PI / 2;
       break;
     }
     case "bow": {
-      const arc = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.016, 8, 32, Math.PI * 0.72), darkWood);
-      arc.rotation.z = Math.PI * 0.64;
-      arc.position.x = -0.33;
+      // Drawn upright through the grip: the limbs curve back from the hand
+      // and the string joins their tips. Built with up = Y and forward = X,
+      // then turned so up runs along the holder's Z (which the hand points
+      // straight up or down) and forward along its Y.
+      const R = 0.9;
+      const half = 0.8;
+      const bow = new THREE.Group();
+      const arc = new THREE.Mesh(new THREE.TorusGeometry(R, 0.017, 8, 36, half * 2), darkWood);
+      arc.rotation.z = -half;
+      arc.position.x = -R;
       arc.castShadow = true;
-      g.add(arc);
-      const tipA = new THREE.Vector3(Math.cos(Math.PI * 0.64) * 0.6 - 0.33, Math.sin(Math.PI * 0.64) * 0.6, 0);
-      const endAng = Math.PI * 0.64 + Math.PI * 0.72;
-      const tipB = new THREE.Vector3(Math.cos(endAng) * 0.6 - 0.33, Math.sin(endAng) * 0.6, 0);
-      const len = tipA.distanceTo(tipB);
-      const str = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, len, 4), string);
-      str.position.copy(tipA).add(tipB).multiplyScalar(0.5);
-      str.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tipB.clone().sub(tipA).normalize());
-      g.add(str);
-      add(new THREE.CylinderGeometry(0.022, 0.022, 0.12, 8), wrap, 0, 0);
+      bow.add(arc);
+      const tipX = -R * (1 - Math.cos(half));
+      const tipY = R * Math.sin(half);
+      const str = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, tipY * 2, 4), string);
+      str.position.x = tipX;
+      bow.add(str);
+      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.13, 8), wrap);
+      bow.add(grip);
+      bow.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0),
+      ));
+      g.add(bow);
       break;
     }
     case "arrow":
