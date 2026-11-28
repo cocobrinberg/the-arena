@@ -49,12 +49,13 @@ export type ExploreReport = {
   ally: string | null; // tribute you offered an alliance
   cloak: boolean; // wearing the camouflage cloak
   done: boolean; // finished for this round
+  held?: ItemId | null; // the item selected in your hand (a fight starts with it)
 };
 
 export function emptyReport(start: { x: number; y: number }): ExploreReport {
   return {
     v: 1, x: start.x, y: start.y, picked: [], used: [], lost: [], burned: [],
-    hurt: 0, target: null, ally: null, cloak: false, done: false,
+    hurt: 0, target: null, ally: null, cloak: false, done: false, held: null,
   };
 }
 
@@ -240,6 +241,7 @@ export function parseReport(raw: string): ExploreReport | null {
       ally: typeof r.ally === "string" ? r.ally.slice(0, 64) : null,
       cloak: !!r.cloak,
       done: !!r.done,
+      held: isItemId(r.held) ? r.held : null,
     };
   } catch {
     return null;

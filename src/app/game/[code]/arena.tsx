@@ -11,6 +11,7 @@ import {
 } from "@/lib/game";
 import { Avatar, Bar, Button, Panel, healthColor, useAction } from "@/components/ui";
 import { arenaTheme } from "@/lib/explore/themes";
+import { flushExplore } from "@/lib/explore/flush";
 import { WEAPONS, type FighterSetup } from "@/lib/fight/sim";
 import type { ReadyRoom } from "./room";
 
@@ -321,19 +322,25 @@ function useFightSetups(fight: Fight, a: Tribute | undefined, b: Tribute | undef
   useEffect(() => {
     if (!a || !b || setups) return;
     let done = false;
-    const build = (inv?: Record<string, Tribute["inventory"]>) => {
+    type Gear = { inventory: Tribute["inventory"]; held: Tribute["inventory"][number] | null };
+    const build = (gear?: Record<string, Gear>) => {
       if (done) return;
       done = true;
-      const withInv = (t: Tribute) => (inv?.[t.id] ? { ...t, inventory: inv[t.id] } : t);
+      const setup = (t: Tribute) => {
+        const g = gear?.[t.id];
+        return g ? fighterSetup({ ...t, inventory: g.inventory }, g.held) : fighterSetup(t);
+      };
       setSetups([
-        { ...fighterSetup(withInv(a)), hp: fight.a_start_hp },
-        { ...fighterSetup(withInv(b)), hp: fight.b_start_hp },
+        { ...setup(a), hp: fight.a_start_hp },
+        { ...setup(b), hp: fight.b_start_hp },
       ] as const);
     };
     // Don't hold the fight up for long if the server is slow.
-    const fallback = setTimeout(() => build(), 4000);
-    fightLoadout(fight.id)
-      .then((r) => build(r.ok ? r.inventories : undefined))
+    const fallback = setTimeout(() => build(), 6000);
+    // Send your latest map progress first, so a weapon you just grabbed counts.
+    flushExplore()
+      .then(() => fightLoadout(fight.id))
+      .then((r) => build(r.ok ? r.gear : undefined))
       .catch(() => build());
     return () => clearTimeout(fallback);
     // Load once per fight.

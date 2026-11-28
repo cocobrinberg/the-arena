@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { submitExplore } from "@/lib/server/actions";
+import { registerFlush } from "@/lib/explore/flush";
 import { createRng } from "@/lib/engine/rng";
 import { sfx } from "@/lib/sfx";
 import {
@@ -211,15 +212,28 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
 
   // ---- saving
   const dirty = useRef(false);
-  const saving = useRef(false);
-  const save = useCallback(async () => {
-    if (saving.current || !dirty.current) return;
-    saving.current = true;
+  const inflight = useRef<Promise<void> | null>(null);
+  // Sends your progress if anything changed; resolves once the server has it.
+  const save = useCallback(async (): Promise<void> => {
+    if (inflight.current) await inflight.current;
+    if (!dirty.current) {
+      if (inflight.current) await inflight.current;
+      return;
+    }
     dirty.current = false;
-    const r = await submitExplore(game.id, game.day, game.phase, JSON.stringify(report.current)).catch(() => ({ ok: false as const, error: "Couldn't reach the server." }));
-    saving.current = false;
-    setSaveError(r.ok ? null : r.error);
+    const send = (async () => {
+      const r = await submitExplore(game.id, game.day, game.phase, JSON.stringify(report.current)).catch(() => ({ ok: false as const, error: "Couldn't reach the server." }));
+      setSaveError(r.ok ? null : r.error);
+    })();
+    inflight.current = send;
+    try {
+      await send;
+    } finally {
+      if (inflight.current === send) inflight.current = null;
+    }
   }, [game.id, game.day, game.phase]);
+  // A fight about to start can make sure it sees your latest gear.
+  useEffect(() => registerFlush(save), [save]);
   const markDirty = useCallback(() => {
     dirty.current = true;
   }, []);
@@ -227,6 +241,23 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
     const id = setInterval(() => void save(), 2500);
     return () => clearInterval(id);
   }, [save]);
+
+  // What's in your hand goes into your progress report (a fight starts you
+  // with it), and any change to what you carry is sent straight away, so a
+  // fight that breaks out now sees the weapon you just grabbed.
+  const saveRef = useRef(save);
+  useEffect(() => {
+    saveRef.current = save;
+  }, [save]);
+  const noteHeld = useCallback(() => {
+    const held = invRef.current[selRef.current] ?? null;
+    if (report.current.held !== held) {
+      report.current.held = held;
+      dirty.current = true;
+    }
+    // After the current action finishes recording what changed.
+    queueMicrotask(() => void saveRef.current());
+  }, []);
 
   // Something is always selected while you carry anything: the item you
   // had, or (if it's gone) your first weapon, else the first item.
@@ -245,7 +276,8 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       selRef.current = k;
       setSel(k);
     }
-  }, []);
+    noteHeld();
+  }, [noteHeld]);
 
   // Your inventory = what the server says you have, plus what you've done this phase.
   const derivedInventory = useCallback((r: ExploreReport) => {
@@ -464,7 +496,8 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
     if (i < 0 || i >= invRef.current.length) return;
     selRef.current = i;
     setSel(i);
-  }, []);
+    noteHeld();
+  }, [noteHeld]);
 
   // Before asking a player to be allies, put it in your map report so the
   // server can see you asked when they accept.

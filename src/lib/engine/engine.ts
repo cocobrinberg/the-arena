@@ -284,12 +284,15 @@ class DeathTracker {
 // Fights
 // ====================================================================
 
-export function fighterSetup(t: Tribute): FighterSetup {
+// held: the weapon in their hand on the map, if they're carrying it; they
+// start the fight with it. Otherwise their best weapon.
+export function fighterSetup(t: Tribute, held?: ItemId | null): FighterSetup {
+  const inHand = held && held !== "fists" && ITEMS[held]?.weapon && t.inventory.includes(held) ? (held as WeaponId) : null;
   return {
     name: t.name,
     color: DISTRICT_COLORS[(t.district - 1) % DISTRICT_COLORS.length],
     hp: Math.max(1, t.health),
-    weapon: fightingWeapon(t),
+    weapon: inHand ?? fightingWeapon(t),
     weapons: [...new Set(t.inventory.filter((i): i is WeaponId => !!ITEMS[i]?.weapon && i !== "fists"))],
     skill: t.skill,
     strength: t.strength,
@@ -362,8 +365,10 @@ export function applyFightResult(
   return { events, summary, changed: [a.id, b.id, a.ally_id, b.ally_id].filter(Boolean) as string[] };
 }
 
-export function simulateTributeFight(a: Tribute, b: Tribute, seed: number): FightResult {
-  return simulateFight(fighterSetup(a), fighterSetup(b), seed, [
+export function simulateTributeFight(
+  a: Tribute, b: Tribute, seed: number, held: [ItemId | null, ItemId | null] = [null, null],
+): FightResult {
+  return simulateFight(fighterSetup(a, held[0]), fighterSetup(b, held[1]), seed, [
     a.is_bot ? BOLDNESS[a.personality ?? "schemer"] : 0.7,
     b.is_bot ? BOLDNESS[b.personality ?? "schemer"] : 0.7,
   ]);
