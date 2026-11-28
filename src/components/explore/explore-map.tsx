@@ -28,6 +28,8 @@ import {
 import { Explore3D } from "./explore-3d";
 import { IncomingTalk, TalkPanel, useTalk } from "@/components/talk/talk";
 import { arenaTheme } from "@/lib/explore/themes";
+import { buildScenery } from "@/lib/explore/scenery";
+import { WATER_LEVEL } from "@/lib/explore/terrain";
 
 type Props = {
   game: Game; me: Tribute; tributes: Tribute[];
@@ -40,80 +42,13 @@ type Props = {
 type Drop = { key: string; item: ItemId; x: number; y: number; fx: number; fy: number; tx: number; ty: number; t: number; landed: boolean };
 type Shot = { x: number; y: number; vx: number; vy: number; ttl: number };
 type Toast = { id: number; text: string; tone: "good" | "bad" | "info" };
-type Obstacle = { x: number; y: number; r: number; kind: "tree" | "rock" | "deadtree" };
-type Decor = { x: number; y: number; kind: "flower" | "grass" | "reed" | "puddle" | "pebble"; s: number; c: string };
 
 const WALK = 150; // px per second
 const SPRINT = 1.75;
 const JUMP_TIME = 0.55;
 const WEAPON_REACH: Record<WeaponId, number> = { fists: 46, knives: 58, spear: 96, axe: 72, bow: 46 };
-const ZONE_GROUND: Record<Zone, string> = {
-  cornucopia: "#8a7a55", forest: "#1f4d2b", river: "#3f6b48", cliffs: "#6b6560", meadow: "#6f9a3f", swamp: "#2f3d2a",
-};
 const isWeapon = (i: ItemId): i is WeaponId => !!ITEMS[i].weapon;
 const dist = (ax: number, ay: number, bx: number, by: number) => Math.hypot(ax - bx, ay - by);
-
-// The same scenery for every player in a game, dressed for its arena.
-function buildScenery(gameId: string) {
-  const theme = arenaTheme(gameId);
-  const rng = createRng(hashString(`scenery:${gameId}`));
-  const obstacles: Obstacle[] = [];
-  const decor: Decor[] = [];
-  const river: { x: number; y: number }[] = [];
-  if (theme.water === "ring") {
-    // Salt water all the way around the island the horn sits on.
-    const r = HORN_R + 90;
-    for (let i = 0; i <= 64; i++) {
-      const a = (i / 64) * Math.PI * 2;
-      river.push({ x: CENTER + Math.cos(a) * r, y: CENTER + Math.sin(a) * r });
-    }
-  } else {
-    const ri = OUTER_ZONES.indexOf("river");
-    const base = (ri + 0.5) * ((Math.PI * 2) / OUTER_ZONES.length);
-    for (let r = HORN_R - 20; r <= ARENA_R + 40; r += 40) {
-      const a = base + Math.sin(r / 140) * 0.16;
-      river.push({ x: CENTER + Math.cos(a) * r, y: CENTER + Math.sin(a) * r });
-    }
-  }
-  const nearRiver = (x: number, y: number) => river.some((p) => dist(p.x, p.y, x, y) < 70);
-  const place = (zone: Zone, n: number, fn: (p: { x: number; y: number }) => void) => {
-    for (let i = 0; i < Math.round(n); i++) {
-      const p = pointIn(zone, rng, 30);
-      if (!nearRiver(p.x, p.y)) fn(p);
-    }
-  };
-  const T = theme.trees;
-  const R = theme.rocks;
-  const F = theme.flowers;
-  place("forest", 140 * T, (p) => obstacles.push({ ...p, r: 16 + rng.int(0, 14), kind: "tree" }));
-  place("river", 25 * T, (p) => obstacles.push({ ...p, r: 14 + rng.int(0, 8), kind: "tree" }));
-  place("cliffs", (theme.id === "island" ? 60 : 0) * T, (p) => obstacles.push({ ...p, r: 16 + rng.int(0, 12), kind: "tree" }));
-  place("swamp", (theme.id === "island" ? 50 : 0) * T, (p) => obstacles.push({ ...p, r: 14 + rng.int(0, 10), kind: "tree" }));
-  place("cliffs", 70 * R, (p) => obstacles.push({ ...p, r: 18 + rng.int(0, 22), kind: "rock" }));
-  place("swamp", theme.id === "stadium" ? 45 : 30, (p) => obstacles.push({ ...p, r: 10 + rng.int(0, 6), kind: "deadtree" }));
-  place("meadow", 10 * R, (p) => obstacles.push({ ...p, r: 14 + rng.int(0, 6), kind: "rock" }));
-  if (theme.id === "stadium") {
-    // Rubble everywhere.
-    for (const z of ["forest", "river", "meadow"] as Zone[]) place(z, 45, (p) => obstacles.push({ ...p, r: 12 + rng.int(0, 20), kind: "rock" }));
-  }
-  const petals = ["#fde047", "#f9a8d4", "#ffffff", "#c4b5fd", "#fb7185", "#f97316"];
-  place("meadow", 260 * Math.max(F, 0.15), (p) => decor.push({ ...p, kind: F > 0 && rng.chance(0.5) ? "flower" : "grass", s: 2 + rng.next() * 3, c: F > 0 ? rng.pick(petals) : "#8a8366" }));
-  if (F > 1) {
-    for (const z of ["forest", "river", "swamp", "cornucopia"] as Zone[]) {
-      place(z, 90 * (F - 1), (p) => decor.push({ ...p, kind: "flower", s: 2 + rng.next() * 3, c: rng.pick(petals) }));
-    }
-  }
-  place("swamp", 60, (p) => decor.push({ ...p, kind: "puddle", s: 20 + rng.next() * 40, c: "#1c2a24" }));
-  place("forest", 120, (p) => decor.push({ ...p, kind: theme.id === "stadium" ? "pebble" : "grass", s: 2 + rng.next() * 2, c: theme.id === "stadium" ? "#8b847c" : "#2f6b3a" }));
-  place("cliffs", 140, (p) => decor.push({ ...p, kind: "pebble", s: 2 + rng.next() * 3, c: "#8b847c" }));
-  place("cornucopia", 30, (p) => decor.push({ ...p, kind: "pebble", s: 2 + rng.next() * 2, c: "#a8946a" }));
-  for (const p of river) for (let k = 0; k < 2; k++) {
-    decor.push({ x: p.x + rng.int(-70, 70), y: p.y + rng.int(-70, 70), kind: "reed", s: 6 + rng.next() * 6, c: "#4d7c3a" });
-  }
-  // Keep the horn and its ring clear.
-  const clear = obstacles.filter((o) => dist(o.x, o.y, CENTER, CENTER) > HORN_R + 70);
-  return { obstacles: clear, decor, river };
-}
 
 export default function ExploreMap({ game, me, tributes, paused, busyIds, serverOffset, onAttack }: Props) {
   const touch = useIsTouch();
@@ -170,7 +105,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
   const initialSel = me.inventory.length ? Math.max(0, me.inventory.findIndex(isWeapon)) : -1;
   const [sel, setSel] = useState<number>(initialSel);
   const selRef = useRef(initialSel);
-  const [hud, setHud] = useState({ hp: me.health, hunger: me.hunger, stamina: 100, zone: (me.location ?? "cornucopia") as Zone, near: null as string | null, burning: false, cloak: false, target: null as string | null, ally: null as string | null });
+  const [hud, setHud] = useState({ hp: me.health, hunger: me.hunger, stamina: 100, zone: (me.location ?? "cornucopia") as Zone, biome: "", near: null as string | null, burning: false, cloak: false, target: null as string | null, ally: null as string | null });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [restored, setRestored] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -588,7 +523,30 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       }
       return { x, y };
     };
-    const inRiver = (x: number, y: number) => scenery.river.some((p) => dist(p.x, p.y, x, y) < 42);
+    // The minimap: the biomes seen from above, drawn once.
+    const land = document.createElement("canvas");
+    {
+      const tr = scenery.terrain;
+      const S = 160;
+      land.width = land.height = S;
+      const lc = land.getContext("2d")!;
+      const img = lc.createImageData(S, S);
+      for (let j = 0; j < S; j++)
+        for (let i = 0; i < S; i++) {
+          const x = CENTER - ARENA_R + ((i + 0.5) / S) * ARENA_R * 2;
+          const y = CENTER - ARENA_R + ((j + 0.5) / S) * ARENA_R * 2;
+          const gi = Math.round((x - tr.x0) / tr.step);
+          const gj = Math.round((y - tr.x0) / tr.step);
+          const k = gj * (tr.n + 1) + gi;
+          const water = tr.heights[k] < WATER_LEVEL;
+          const o = (j * S + i) * 4;
+          img.data[o] = water ? 50 : tr.colors[k * 3] * 255;
+          img.data[o + 1] = water ? 92 : tr.colors[k * 3 + 1] * 255;
+          img.data[o + 2] = water ? 112 : tr.colors[k * 3 + 2] * 255;
+          img.data[o + 3] = 255;
+        }
+      lc.putImageData(img, 0, 0);
+    }
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
@@ -629,7 +587,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         p.fy = my / (Math.hypot(mx, my) || 1);
         const canSprint = sprint && p.stamina > 2;
         let speed = WALK * (0.4 + 0.6 * mag) * (canSprint ? SPRINT : 1) * (1 + (me.speed - 3) * 0.06);
-        if (inRiver(p.x, p.y) && p.z <= 0) speed *= 0.5;
+        if (p.z <= 0) speed *= scenery.terrain.speedAt(p.x, p.y, p.fx, p.fy);
         if (canSprint) p.stamina = Math.max(0, p.stamina - 22 * dt);
         const n = collide(p.x + p.fx * speed * dt * mag, p.y + p.fy * speed * dt * mag);
         p.spd = mag * (canSprint ? 1 : 0.5);
@@ -903,7 +861,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
         nearRef.current = near;
         const next = {
           hp: Math.round(p.hp), hunger: Math.round(p.hunger), stamina: Math.round(p.stamina),
-          zone: zoneAt(p.x, p.y), near, burning, cloak: r.cloak, target: r.target, ally: r.ally,
+          zone: zoneAt(p.x, p.y), biome: scenery.terrain.biomeAt(p.x, p.y).name, near, burning, cloak: r.cloak, target: r.target, ally: r.ally,
         };
         setHud((h) => (JSON.stringify(h) === JSON.stringify(next) ? h : next));
       }
@@ -974,14 +932,22 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       c.save();
       c.globalAlpha = 0.85;
       c.translate(mx0 + mm / 2, my0 + mm / 2);
+      c.save();
+      c.beginPath();
+      c.arc(0, 0, mm / 2, 0, Math.PI * 2);
+      c.clip();
+      c.drawImage(land, -mm / 2, -mm / 2, mm, mm);
+      c.restore();
       OUTER_ZONES.forEach((z, i) => {
         c.beginPath();
         c.moveTo(0, 0);
         c.arc(0, 0, mm / 2, i * sector, (i + 1) * sector);
         c.closePath();
-        c.fillStyle = world.closed.includes(z) ? "#7f1d1d" : world.eventZones.includes(z) ? "#9a3412" : ZONE_GROUND[z];
-        c.fill();
-        c.strokeStyle = "rgba(0,0,0,0.5)";
+        if (world.closed.includes(z) || world.eventZones.includes(z)) {
+          c.fillStyle = world.closed.includes(z) ? "rgba(127,29,29,0.75)" : "rgba(154,52,18,0.6)";
+          c.fill();
+        }
+        c.strokeStyle = "rgba(0,0,0,0.35)";
         c.lineWidth = 1;
         c.stroke();
       });
@@ -1074,6 +1040,7 @@ export default function ExploreMap({ game, me, tributes, paused, busyIds, server
       <div className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none w-48 sm:w-56 rounded-xl bg-black/40 backdrop-blur-md border border-white/10 px-3 py-2.5">
         <div className="text-[10px] uppercase tracking-[0.18em] text-amber-200/90 font-semibold leading-tight">
           {phaseLabel(game.phase, game.day)} · {arenaTheme(game.id).zoneNames[hud.zone]}
+          {hud.biome && hud.zone !== "cornucopia" ? <span className="text-gray-400"> · {hud.biome}</span> : null}
           {world.eventZones.includes(hud.zone) && world.eventTitle ? <span className="text-orange-300"> · {world.eventTitle}</span> : null}
         </div>
         <HudBar label="Health" value={hud.hp} color={hud.hp > 60 ? "#7cc47f" : hud.hp > 30 ? "#e0b84f" : "#e2574c"} />

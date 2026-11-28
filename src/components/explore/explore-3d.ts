@@ -3,19 +3,16 @@
 // the player. World x -> 3D X, world y -> 3D Z, height -> 3D Y.
 
 import * as THREE from "three";
-import { ARENA_R, CENTER, HORN_R, OUTER_ZONES, type Hazard, type Spawn, type WorldSpec } from "@/lib/explore/world";
+import { ARENA_R, CENTER, HORN_R, zoneAt, type Hazard, type Spawn, type WorldSpec } from "@/lib/explore/world";
+import type { Obstacle, Scenery } from "@/lib/explore/scenery";
+import { TERRAIN_HALF, WATER_LEVEL, type Terrain } from "@/lib/explore/terrain";
+import { cacti, dustWithSnow, gritTexture, leafyTrees, liftToGround } from "@/lib/three/land";
 import { DISTRICT_COLORS, ITEMS, type ItemId, type Tribute, type Zone } from "@/lib/game";
 import { THEMES, type ArenaTheme } from "@/lib/explore/themes";
 import { Human, addLighting, dirtTexture, fbm, emojiMat, forest, glowMat, grassTexture, grassTufts, makeRenderer, mountains, rocks } from "@/lib/three/kit";
 
-type Obstacle = { x: number; y: number; r: number; kind: "tree" | "rock" | "deadtree" };
-type Decor = { x: number; y: number; kind: string; s: number; c: string };
-export type Scenery = { obstacles: Obstacle[]; decor: Decor[]; river: { x: number; y: number }[] };
 
 export const HUMAN_H = 46;
-const GROUND_TINT: Record<Zone, string> = {
-  cornucopia: "#c9b48a", forest: "#5f8a4a", river: "#7aa860", cliffs: "#a39a8c", meadow: "#9cc25a", swamp: "#5e6b45",
-};
 const X = (x: number) => x - CENTER;
 
 export type FrameState = {
@@ -55,6 +52,9 @@ export class Explore3D {
   private camPos = new THREE.Vector3();
   private disposed = false;
   private playerLight: THREE.PointLight | null = null;
+  private land: Terrain;
+  // Ground height under a world (x, y) point (the water surface where it is deep).
+  private gh = (x: number, y: number) => this.land.surfaceAt(x, y);
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -65,6 +65,7 @@ export class Explore3D {
     private spotPoison = false, // survival experts can tell poisoned food apart
     private theme: ArenaTheme = THEMES.forest,
   ) {
+    this.land = scenery.terrain;
     this.renderer = makeRenderer(canvas);
     const night = world.night;
     const { sun } = addLighting(this.scene, night ? "night" : "day", 520, this.renderer);
@@ -98,32 +99,84 @@ export class Explore3D {
 
   private buildGround(sc: Scenery) {
     const s = this.scene;
-    // world outside the force field
+    const tr = sc.terrain;
+    const gy = (x: number, z: number) => tr.heightAt(x + CENTER, z + CENTER);
+    // world outside the land we model
     const outside = new THREE.Mesh(
-      new THREE.CircleGeometry(ARENA_R * 3.5, 64),
+      new THREE.RingGeometry(TERRAIN_HALF * 0.97, ARENA_R * 3.5, 96, 1),
       new THREE.MeshStandardMaterial({ map: grassTexture(60), color: this.theme.outside, roughness: 1 }),
     );
     outside.rotation.x = -Math.PI / 2;
-    outside.position.y = -2;
+    outside.position.y = -2.5;
     outside.receiveShadow = true;
     s.add(outside);
-    // one wedge per zone, same grass photo tinted per biome
-    const sector = (Math.PI * 2) / OUTER_ZONES.length;
-    OUTER_ZONES.forEach((z, i) => {
-      // CircleGeometry runs counter-clockwise in XY; after rotating flat the
-      // angle maps to -Z, so mirror to match the 2D map's angles.
-      const geo = new THREE.CircleGeometry(ARENA_R, 48, -(i + 1) * sector, sector);
-      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: grassTexture(14), color: this.theme.ground[z], roughness: 1 }));
-      m.rotation.x = -Math.PI / 2;
-      m.receiveShadow = true;
-      s.add(m);
-      const red = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xdc2626, transparent: true, opacity: 0, depthWrite: false }));
-      red.rotation.x = -Math.PI / 2;
-      red.position.y = 1.5;
+
+    // The land: one height field, coloured per biome, with fine grit on top.
+    const N = tr.n;
+    const pos = new Float32Array((N + 1) * (N + 1) * 3);
+    const col = new Float32Array((N + 1) * (N + 1) * 3);
+    const uv = new Float32Array((N + 1) * (N + 1) * 2);
+    const c = new THREE.Color();
+    for (let j = 0; j <= N; j++)
+      for (let i = 0; i <= N; i++) {
+        const k = j * (N + 1) + i;
+        pos[k * 3] = X(tr.x0 + i * tr.step);
+        pos[k * 3 + 1] = tr.heights[k];
+        pos[k * 3 + 2] = X(tr.x0 + j * tr.step);
+        c.setRGB(tr.colors[k * 3], tr.colors[k * 3 + 1], tr.colors[k * 3 + 2], THREE.SRGBColorSpace);
+        col[k * 3] = c.r;
+        col[k * 3 + 1] = c.g;
+        col[k * 3 + 2] = c.b;
+        uv[k * 2] = i / N;
+        uv[k * 2 + 1] = j / N;
+      }
+    // Split each cell along the same diagonal Terrain.heightAt assumes.
+    const index: number[] = [];
+    const zoneTris = new Map<Zone, number[]>();
+    for (let j = 0; j < N; j++)
+      for (let i = 0; i < N; i++) {
+        const a = j * (N + 1) + i, b = a + 1, d = a + N + 1, e = d + 1;
+        index.push(a, d, b, b, d, e);
+        const wx = tr.x0 + (i + 0.5) * tr.step, wy = tr.x0 + (j + 0.5) * tr.step;
+        if (Math.hypot(wx - CENTER, wy - CENTER) > ARENA_R) continue;
+        const z = zoneAt(wx, wy);
+        if (z === "cornucopia") continue;
+        if (!zoneTris.has(z)) zoneTris.set(z, []);
+        zoneTris.get(z)!.push(a, d, b, b, d, e);
+      }
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(pos, 3);
+    geo.setAttribute("position", posAttr);
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(index);
+    geo.computeVertexNormals();
+    const land = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, map: gritTexture(70), roughness: 1 }));
+    land.receiveShadow = true;
+    s.add(land);
+    // a red wash over closed zones, following the ground
+    for (const [z, tris] of zoneTris) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", posAttr);
+      g.setIndex(tris);
+      const red = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+        color: 0xdc2626, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+      }));
       red.userData.zone = z;
       s.add(red);
       this.closed.push(red);
-    });
+    }
+
+    // lakes, rivers and the sea: one sheet of water at the water line
+    this.water = new THREE.Mesh(
+      new THREE.CircleGeometry(TERRAIN_HALF, 96),
+      new THREE.MeshStandardMaterial({ color: 0x3a7088, metalness: 0, roughness: 0.15, transparent: true, opacity: 0.86 }),
+    );
+    this.water.rotation.x = -Math.PI / 2;
+    this.water.position.y = WATER_LEVEL;
+    this.water.receiveShadow = true;
+    s.add(this.water);
+
     // the sandy plaza around the horn
     const plaza = new THREE.Mesh(
       new THREE.CircleGeometry(HORN_R * 1.18, 64),
@@ -143,7 +196,8 @@ export class Explore3D {
     for (let d = 0; d < 12; d++) {
       const a = (d / 12) * Math.PI * 2 + 0.15;
       const p = new THREE.Mesh(new THREE.CylinderGeometry(11, 12, 5, 24), podMat);
-      p.position.set(Math.cos(a) * (HORN_R + 40), 2.5, Math.sin(a) * (HORN_R + 40));
+      const px = Math.cos(a) * (HORN_R + 40), pz = Math.sin(a) * (HORN_R + 40);
+      p.position.set(px, 2.5 + gy(px, pz), pz);
       p.castShadow = p.receiveShadow = true;
       s.add(p);
     }
@@ -156,15 +210,15 @@ export class Explore3D {
     }
     const curve = new THREE.CatmullRomCurve3(pts);
     const tube = new THREE.TubeGeometry(curve, 40, 1, 24, false);
-    const pos = tube.attributes.position;
+    const tp = tube.attributes.position;
     const center = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
+    for (let i = 0; i < tp.count; i++) {
       const ring = Math.floor(i / 25);
       const t = ring / 40;
       curve.getPointAt(Math.min(1, t), center);
       const r = 55 * (1 - t) + 4;
-      const v = new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)).sub(center).normalize().multiplyScalar(r);
-      pos.setXYZ(i, center.x + v.x, center.y + v.y, center.z + v.z);
+      const v = new THREE.Vector3(tp.getX(i), tp.getY(i), tp.getZ(i)).sub(center).normalize().multiplyScalar(r);
+      tp.setXYZ(i, center.x + v.x, center.y + v.y, center.z + v.z);
     }
     tube.computeVertexNormals();
     const gold = this.theme.horn === "rubble"
@@ -176,107 +230,83 @@ export class Explore3D {
     s.add(horn);
     this.horn = horn;
 
-    // river: a wide ribbon of water along the path
-    const left: THREE.Vector3[] = [];
-    const right: THREE.Vector3[] = [];
-    const rp = sc.river;
-    for (let i = 0; i < rp.length; i++) {
-      const a = rp[Math.max(0, i - 1)];
-      const b = rp[Math.min(rp.length - 1, i + 1)];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const l = Math.hypot(dx, dy) || 1;
-      const nx = -dy / l;
-      const ny = dx / l;
-      left.push(new THREE.Vector3(X(rp[i].x + nx * 44), 1.2, X(rp[i].y + ny * 44)));
-      right.push(new THREE.Vector3(X(rp[i].x - nx * 44), 1.2, X(rp[i].y - ny * 44)));
-    }
-    const verts: number[] = [];
-    const uvs: number[] = [];
-    for (let i = 0; i < rp.length - 1; i++) {
-      const quad = [left[i], right[i], left[i + 1], right[i], right[i + 1], left[i + 1]];
-      for (const v of quad) verts.push(v.x, v.y, v.z);
-      uvs.push(0, i, 1, i, 0, i + 1, 1, i, 1, i + 1, 0, i + 1);
-    }
-    const rg = new THREE.BufferGeometry();
-    rg.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
-    rg.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-    rg.computeVertexNormals();
-    this.water = new THREE.Mesh(rg, new THREE.MeshStandardMaterial({
-      color: 0x23485a, metalness: 0.1, roughness: 0.05, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
-    }));
-    this.water.receiveShadow = true;
-    s.add(this.water);
+    // trees, cacti and rocks, each sat on the ground under it
+    const at = (o: Obstacle) => ({ x: X(o.x), z: X(o.y), r: o.r, y: tr.heightAt(o.x, o.y) });
+    const of = (k: Obstacle["kind"]) => sc.obstacles.filter((o) => o.kind === k);
+    s.add(liftToGround(forest(of("pine").map(at), "pine"), gy));
+    s.add(dustWithSnow(liftToGround(forest(of("snowpine").map(at), "pine"), gy)));
+    s.add(liftToGround(forest(of("dead").map(at), "dead"), gy));
+    s.add(liftToGround(rocks(of("rock").map(at)), gy));
+    s.add(leafyTrees(of("oak").map(at), ["#3f5a26", "#4a6a2a", "#55702e", "#3a5524"]));
+    s.add(leafyTrees(of("autumn").map(at), ["#c2571d", "#d98a1e", "#a8321c", "#d9b21e", "#8a5a22"]));
+    s.add(leafyTrees(of("blossom").map(at), ["#f3b6c8", "#f7d0dc", "#ffffff", "#e89ab4"]));
+    s.add(leafyTrees(of("jungle").map(at), ["#1f5a22", "#2a6a26", "#184a1c", "#2f7a2a"], true));
+    s.add(cacti(of("cactus").map(at)));
 
-    // trees and rocks
-    const at = (o: Obstacle) => ({ x: X(o.x), z: X(o.y), r: o.r });
-    s.add(forest(sc.obstacles.filter((o) => o.kind === "tree").map(at), "pine"));
-    s.add(forest(sc.obstacles.filter((o) => o.kind === "deadtree").map(at), "dead"));
-    s.add(rocks(sc.obstacles.filter((o) => o.kind === "rock").map(at)));
-
-    // flowers, grass tufts, pebbles, puddles
     // grass clumps and reeds as real blades; flowers as small heads on top
     const tufts = sc.decor.filter((d) => d.kind === "grass" || d.kind === "reed" || d.kind === "flower");
-    const blades: { x: number; z: number; s: number; c: string }[] = tufts.map((d) => ({
-      x: X(d.x), z: X(d.y), s: (d.kind === "reed" ? 2.6 : 2) * d.s, c: d.kind === "flower" ? "#5f7040" : d.c,
+    const blades: { x: number; z: number; s: number; c: string; y: number }[] = tufts.map((d) => ({
+      x: X(d.x), z: X(d.y), s: (d.kind === "reed" ? 2.6 : 2) * d.s, c: d.kind === "flower" ? "#5f7040" : d.c, y: tr.surfaceAt(d.x, d.y),
     }));
-    // plus a dense carpet of extra clumps across the grassy zones
+    // plus a carpet of extra clumps wherever the biome grows grass
     let seed = 3;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const grassy = this.theme.wall === "stands" ? 0.25 : 1;
-    for (let i = 0; i < 9000 * grassy; i++) {
+    const base = new THREE.Color();
+    for (let i = 0; i < 14000; i++) {
       const a = rnd() * Math.PI * 2;
       const r = HORN_R + 30 + Math.sqrt(rnd()) * (ARENA_R - HORN_R - 40);
-      const zi = Math.floor(a / sector) % OUTER_ZONES.length;
-      const base = new THREE.Color(this.theme.ground[OUTER_ZONES[zi]]);
-      const hsl = { h: 0, s: 0, l: 0 };
-      base.getHSL(hsl);
-      if (hsl.h < 0.12 || hsl.h > 0.45) continue; // sand, rock and rubble stay bare
-      base.multiplyScalar(0.62 + rnd() * 0.25);
-      blades.push({ x: Math.cos(a) * r, z: Math.sin(a) * r, s: 7 + rnd() * 9, c: "#" + base.getHexString() });
+      const wx = CENTER + Math.cos(a) * r, wy = CENTER + Math.sin(a) * r;
+      const b = tr.biomeAt(wx, wy);
+      const h = tr.heightAt(wx, wy);
+      if (rnd() > b.grass || h < WATER_LEVEL + 0.5) continue;
+      base.set(b.grassColor).multiplyScalar(0.7 + rnd() * 0.35);
+      blades.push({ x: X(wx), z: X(wy), s: 7 + rnd() * 9, c: "#" + base.getHexString(), y: h });
     }
-    if (blades.length) s.add(grassTufts(blades, 0.5));
+    if (blades.length) s.add(grassTufts(blades, 0.3));
     const flowers = tufts.filter((d) => d.kind === "flower");
     if (flowers.length) {
       const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 6, 4), new THREE.MeshStandardMaterial({ roughness: 0.7 }), flowers.length);
       const m = new THREE.Matrix4();
-      const col = new THREE.Color();
       flowers.forEach((d, i) => {
-        m.compose(new THREE.Vector3(X(d.x), d.s * 1.9, X(d.y)), new THREE.Quaternion(), new THREE.Vector3(d.s * 0.35, d.s * 0.2, d.s * 0.35));
+        m.compose(new THREE.Vector3(X(d.x), tr.heightAt(d.x, d.y) + d.s * 1.9, X(d.y)), new THREE.Quaternion(), new THREE.Vector3(d.s * 0.35, d.s * 0.2, d.s * 0.35));
         heads.setMatrixAt(i, m);
-        heads.setColorAt(i, col.set(d.c));
+        heads.setColorAt(i, c.set(d.c));
       });
       s.add(heads);
     }
-    // murky pools with ragged edges, and small stones
-    const pool = new THREE.MeshStandardMaterial({ color: 0x10160f, roughness: 0.35, metalness: 0, envMapIntensity: 0.18, transparent: true, opacity: 0.94 });
-    const pebbles = sc.decor.filter((d) => d.kind === "pebble");
+    // murky pools with ragged edges, laid on the slope, and small stones
+    const pool = new THREE.MeshStandardMaterial({
+      color: 0x26332a, roughness: 0.2, metalness: 0, envMapIntensity: 0.4, transparent: true, opacity: 0.85,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+    });
     for (const d of sc.decor) {
       if (d.kind !== "puddle") continue;
-      const geo = new THREE.CircleGeometry(1, 28);
-      const pp = geo.attributes.position;
+      const pg = new THREE.CircleGeometry(1, 28);
+      const pp = pg.attributes.position;
       for (let i = 1; i < pp.count; i++) {
         const a = Math.atan2(pp.getY(i), pp.getX(i));
         const k = 0.75 + fbm(Math.cos(a) * 1.5 + d.x, Math.sin(a) * 1.5 + d.y, 1, 3) * 0.5;
-        pp.setXY(i, pp.getX(i) * k, pp.getY(i) * k);
+        pp.setXY(i, pp.getX(i) * k * d.s, pp.getY(i) * k * d.s * 0.7);
       }
-      const m = new THREE.Mesh(geo, pool);
-      m.rotation.set(-Math.PI / 2, 0, d.x);
-      m.scale.set(d.s, d.s * 0.7, 1);
-      m.position.set(X(d.x), 0.8, X(d.y));
+      pg.rotateZ(d.x);
+      pg.rotateX(-Math.PI / 2);
+      for (let i = 0; i < pp.count; i++) pp.setY(i, tr.heightAt(d.x + pp.getX(i), d.y + pp.getZ(i)) + 0.6);
+      pg.computeVertexNormals();
+      const m = new THREE.Mesh(pg, pool);
+      m.position.set(X(d.x), 0, X(d.y));
       m.receiveShadow = true;
       s.add(m);
     }
+    const pebbles = sc.decor.filter((d) => d.kind === "pebble");
     if (pebbles.length) {
       const mesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }), pebbles.length);
       const m = new THREE.Matrix4();
       const q = new THREE.Quaternion();
-      const col = new THREE.Color();
       pebbles.forEach((d, i) => {
         q.setFromEuler(new THREE.Euler(d.x, d.y, 0));
-        m.compose(new THREE.Vector3(X(d.x), d.s * 0.2, X(d.y)), q, new THREE.Vector3(d.s, d.s * 0.55, d.s * 0.8));
+        m.compose(new THREE.Vector3(X(d.x), tr.heightAt(d.x, d.y) + d.s * 0.2, X(d.y)), q, new THREE.Vector3(d.s, d.s * 0.55, d.s * 0.8));
         mesh.setMatrixAt(i, m);
-        mesh.setColorAt(i, col.set(d.c).multiplyScalar(0.55));
+        mesh.setColorAt(i, c.set(d.c).multiplyScalar(0.55));
       });
       mesh.receiveShadow = true;
       s.add(mesh);
@@ -291,9 +321,11 @@ export class Explore3D {
         const a = r2() * Math.PI * 2;
         const rr = ARENA_R + 90 + Math.pow(r2(), 0.7) * 1500;
         if (fbm(Math.cos(a) * 3, Math.sin(a) * 3, rr * 0.002, 2) < 0.38) continue;
-        outer.push({ x: Math.cos(a) * rr, z: Math.sin(a) * rr, r: 14 + r2() * 14 });
+        const ox = Math.cos(a) * rr, oz = Math.sin(a) * rr;
+        if (gy(ox, oz) < WATER_LEVEL + 1) continue;
+        outer.push({ x: ox, z: oz, r: 14 + r2() * 14 });
       }
-      s.add(forest(outer, "pine", false));
+      s.add(liftToGround(forest(outer, "pine", false), gy));
     }
 
     // force field wall
@@ -353,11 +385,13 @@ export class Explore3D {
     for (const h of this.world.hazards) {
       if (h.kind === "fire") {
         const light = new THREE.PointLight(0xff8a3d, 0, h.r * 5, 1.5);
-        light.position.set(X(h.x), 30, X(h.y));
+        light.position.set(X(h.x), 30 + this.gh(h.x, h.y), X(h.y));
         this.scene.add(light);
         const scorch = new THREE.Mesh(new THREE.CircleGeometry(h.r * 1.1, 32), new THREE.MeshStandardMaterial({ color: 0x1a120c, roughness: 1 }));
         scorch.rotation.x = -Math.PI / 2;
-        scorch.position.set(X(h.x), 1, X(h.y));
+        scorch.position.set(X(h.x), 1 + this.gh(h.x, h.y), X(h.y));
+        (scorch.material as THREE.MeshStandardMaterial).polygonOffset = true;
+        (scorch.material as THREE.MeshStandardMaterial).polygonOffsetFactor = -2;
         this.scene.add(scorch);
         const flames: THREE.Sprite[] = [];
         for (let i = 0; i < 9; i++) {
@@ -371,7 +405,7 @@ export class Explore3D {
         sp.material = sp.material.clone();
         sp.material.blending = THREE.NormalBlending;
         sp.scale.set(h.r * 2.6, h.r * 1.4, 1);
-        sp.position.set(X(h.x), h.r * 0.4, X(h.y));
+        sp.position.set(X(h.x), h.r * 0.4 + this.gh(h.x, h.y), X(h.y));
         this.scene.add(sp);
         this.fogs.push({ h, s: sp });
       }
@@ -407,7 +441,7 @@ export class Explore3D {
         g.add(skull);
       }
     }
-    g.position.set(X(s.x), 0, X(s.y));
+    g.position.set(X(s.x), this.gh(s.x, s.y), X(s.y));
     return g;
   }
 
@@ -419,7 +453,7 @@ export class Explore3D {
 
   // Screen position (CSS px) of a world point, for name tags.
   project(x: number, y: number, height: number, w: number, h: number) {
-    const v = new THREE.Vector3(X(x), height, X(y)).project(this.camera);
+    const v = new THREE.Vector3(X(x), height + this.gh(x, y), X(y)).project(this.camera);
     return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h, on: v.z < 1 && v.z > -1 };
   }
 
@@ -433,19 +467,22 @@ export class Explore3D {
     const z = f.cam.zoom;
     const cx = X(f.cam.x);
     const cz = X(f.cam.y);
-    const want = new THREE.Vector3(cx, 140 * z, cz + 230 * z);
+    // ride up over hills: never below the ground under the camera or under you
+    const lift = Math.max(this.gh(f.cam.x, f.cam.y), this.gh(f.cam.x, f.cam.y + 230 * z) + 30, this.gh(p.x, p.y));
+    const want = new THREE.Vector3(cx, 140 * z + lift, cz + 230 * z);
     if (this.camPos.lengthSq() === 0) this.camPos.copy(want);
     this.camPos.lerp(want, 1 - Math.pow(0.001, dt));
     this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camPos.x, 24 + 6 * z, this.camPos.z - 230 * z - 120 * Math.min(1.4, z));
-    this.sun.position.set(px + 300, 700, pz + 200);
-    this.sun.target.position.set(px, 0, pz);
-    if (this.playerLight) this.playerLight.position.set(px, 80, pz);
+    this.camera.lookAt(this.camPos.x, 24 + 6 * z + this.camPos.y - 140 * z, this.camPos.z - 230 * z - 120 * Math.min(1.4, z));
+    const py = this.gh(p.x, p.y);
+    this.sun.position.set(px + 300, 700 + py, pz + 200);
+    this.sun.target.position.set(px, py, pz);
+    if (this.playerLight) this.playerLight.position.set(px, 80 + py, pz);
 
     // you
     if (this.me) {
       const m = this.me;
-      m.root.position.set(px, p.z, pz);
+      m.root.position.set(px, py + p.z, pz);
       m.setFacing(p.fx, p.fy);
       m.setMotion(p.dead ? 0 : p.speed);
       m.hold(p.held && ITEMS[p.held].weapon ? p.held : null);
@@ -460,7 +497,7 @@ export class Explore3D {
       const e = this.people.get(o.id);
       if (!e) continue;
       seen.add(o.id);
-      const pos = new THREE.Vector3(X(o.x), 0, X(o.y));
+      const pos = new THREE.Vector3(X(o.x), this.gh(o.x, o.y), X(o.y));
       const v = pos.clone().sub(e.last);
       const speed = e.last.lengthSq() === 0 ? 0 : v.length() / Math.max(dt, 1e-3) / 150;
       e.last.copy(pos);
@@ -506,12 +543,12 @@ export class Explore3D {
     for (const d of f.drops) {
       const sp = new THREE.Sprite(emojiMat(ITEMS[d.item].emoji));
       sp.scale.setScalar(24);
-      sp.position.set(X(d.x), 12 + d.arc, X(d.y));
+      sp.position.set(X(d.x), 12 + d.arc + this.gh(d.x, d.y), X(d.y));
       this.dynamic.add(sp);
     }
     for (const s of f.shots) {
       const a = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 26), new THREE.MeshStandardMaterial({ color: 0xf5e6c8 }));
-      a.position.set(X(s.x), 24, X(s.y));
+      a.position.set(X(s.x), 24 + this.gh(s.x, s.y), X(s.y));
       a.rotation.z = Math.PI / 2;
       a.rotation.y = -Math.atan2(s.vy, s.vx);
       this.dynamic.add(a);
@@ -519,13 +556,13 @@ export class Explore3D {
     for (const s of f.snares) {
       const r = new THREE.Mesh(new THREE.TorusGeometry(10, 0.8, 6, 20), new THREE.MeshStandardMaterial({ color: 0xd6d3d1 }));
       r.rotation.x = Math.PI / 2;
-      r.position.set(X(s.x), 1, X(s.y));
+      r.position.set(X(s.x), 1 + this.gh(s.x, s.y), X(s.y));
       this.dynamic.add(r);
     }
     for (const e of f.embers) {
       const sp = new THREE.Sprite(glowMat("ember", "rgba(255,200,120,1)", "rgba(255,120,40,0)"));
       sp.scale.setScalar(6 * e.life + 2);
-      sp.position.set(X(e.x), 20 + (1 - e.life) * 80, X(e.y));
+      sp.position.set(X(e.x), 20 + (1 - e.life) * 80 + this.gh(e.x, e.y), X(e.y));
       this.dynamic.add(sp);
     }
 
@@ -536,7 +573,7 @@ export class Explore3D {
         const a = (i / fire.flames.length) * Math.PI * 2 + now / 900;
         const rr = fire.h.r * (i % 3 === 0 ? 0.1 : 0.5);
         const fl = 1 + Math.sin(now / 90 + i * 1.7) * 0.25;
-        sp.position.set(X(fire.h.x) + Math.cos(a) * rr, 14 * fl + (i % 3) * 6, X(fire.h.y) + Math.sin(a) * rr);
+        sp.position.set(X(fire.h.x) + Math.cos(a) * rr, 14 * fl + (i % 3) * 6 + this.gh(fire.h.x, fire.h.y), X(fire.h.y) + Math.sin(a) * rr);
         sp.scale.set(fire.h.r * 0.7 * fl, fire.h.r * 1.1 * fl, 1);
       });
     }
@@ -546,10 +583,10 @@ export class Explore3D {
     }
     (this.field.material as THREE.MeshBasicMaterial).opacity = 0.1 + Math.sin(now / 400) * 0.04;
     const wm = this.water.material as THREE.MeshStandardMaterial;
-    wm.color.setHSL(0.55, 0.42, 0.22 + Math.sin(now / 900) * 0.015);
+    wm.color.setHSL(0.54, 0.45, 0.17 + Math.sin(now / 900) * 0.015);
 
     // See-through horn when it stands between the camera and you.
-    const head = new THREE.Vector3(px, 30, pz);
+    const head = new THREE.Vector3(px, 30 + py, pz);
     const toMe = head.clone().sub(this.camera.position);
     this.ray.set(this.camera.position, toMe.clone().normalize());
     this.ray.far = toMe.length();
