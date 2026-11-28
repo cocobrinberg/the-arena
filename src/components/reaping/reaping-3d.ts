@@ -15,6 +15,7 @@ export type ReapingView = {
   revealed: number; // names read in this slot
   volunteerOpen: boolean;
   done: boolean;
+  tributes: Tribute[];
 };
 
 const STAGE_Y = 1.2;
@@ -106,14 +107,7 @@ export class Reaping3D {
       this.officials.push(h);
       this.scene.add(h.root);
     }
-    // the tributes, hidden until their names are read
-    for (const t of tributes) {
-      const h = new Human(DISTRICT_COLORS[(t.district - 1) % 12], 1.72, t.id);
-      h.ring.visible = false;
-      h.root.visible = false;
-      this.scene.add(h.root);
-      this.tributes.set(t.id, { h, t });
-    }
+    this.syncTributes(tributes);
     this.slip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.005, 0.08), new THREE.MeshStandardMaterial({ color: 0xfaf7ee }));
     this.scene.add(this.slip);
   }
@@ -263,6 +257,23 @@ export class Reaping3D {
     }
   }
 
+  // The tribute list arrives (and changes, with volunteers) after the scene
+  // is built, so add a person for anyone new, hidden until their name is read.
+  private syncTributes(tributes: Tribute[]) {
+    for (const t of tributes) {
+      const have = this.tributes.get(t.id);
+      if (have) {
+        have.t = t;
+        continue;
+      }
+      const h = new Human(DISTRICT_COLORS[(t.district - 1) % 12], 1.72, t.id);
+      h.ring.visible = false;
+      h.root.visible = false;
+      this.scene.add(h.root);
+      this.tributes.set(t.id, { h, t });
+    }
+  }
+
   private drawScreens(district: number, text: string) {
     for (const { t, cv } of this.screens) {
       const c = cv.getContext("2d")!;
@@ -320,6 +331,7 @@ export class Reaping3D {
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
+    this.syncTributes(v.tributes);
     const slot = v.slot;
     const district = slot?.district ?? 0;
     const screenText = v.done ? "TRIBUTES" : slot ? `DISTRICT ${district}` : "PANEM";
@@ -428,14 +440,14 @@ export class Reaping3D {
       wantPos = new THREE.Vector3(0, 8.5, 22);
       wantLook = new THREE.Vector3(0, 3, -6);
     } else if (walker) {
-      wantPos = new THREE.Vector3(walker.x + 5, 4, walker.z + 7);
-      wantLook = walker.clone().add(new THREE.Vector3(0, 1.3, -2));
+      wantPos = new THREE.Vector3(walker.x * 0.5 + 4, 5.5, Math.max(walker.z, -2) + 10);
+      wantLook = walker.clone().setY(1.2).add(new THREE.Vector3(0, 0, -2.5));
     } else if (v.revealed === 0) {
-      wantPos = new THREE.Vector3(0, 3.4, 3.5);
-      wantLook = new THREE.Vector3(0, 2.4, -6);
+      wantPos = new THREE.Vector3(0, 5.5, 13);
+      wantLook = new THREE.Vector3(0, 2, -6);
     } else {
-      wantPos = new THREE.Vector3(0, 4, 6);
-      wantLook = new THREE.Vector3(0, 2.4, -6.5);
+      wantPos = new THREE.Vector3(0, 6, 15);
+      wantLook = new THREE.Vector3(0, 2, -6.5);
     }
     const k = 1 - Math.pow(0.15, dt);
     this.camPos.lerp(wantPos, k);

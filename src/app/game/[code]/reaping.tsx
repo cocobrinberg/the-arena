@@ -76,6 +76,7 @@ export default function Reaping({ room }: { room: ReadyRoom }) {
                 revealed: current ? revealed(current) : 0,
                 volunteerOpen,
                 done,
+                tributes,
               })
             }
           />
